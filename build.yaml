@@ -12,5 +12,5 @@ include:
   - board: seeeduino_xiao_ble
     shield: jisaku_left
     snippet: zmk-usb-logging
-    cmake-args: -DCONFIG_ANALOG_INPUT_LOG_DBG_RAW=y -DCONFIG_ANALOG_INPUT_LOG_LEVEL_DBG=y
+    cmake-args: -DCONFIG_ANALOG_INPUT_LOG_DBG_RAW=y -DCONFIG_ANALOG_INPUT_LOG_LEVEL_DBG=y -DCONFIG_SENSOR_LOG_LEVEL_DBG=y
     artifact-name: jisaku_left_usb_logging
