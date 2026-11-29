@@ -8,3 +8,8 @@ include:
     shield: jisaku_left
   - board: seeeduino_xiao_ble
     shield: settings_reset
+  # 試し用（2026-11-29）: 左手の動きの記録を USB で Mac に送る。左手が右手とつながらない原因を調べるため
+  - board: seeeduino_xiao_ble
+    shield: jisaku_left
+    snippet: zmk-usb-logging
+    artifact-name: jisaku_left_usb_logging
