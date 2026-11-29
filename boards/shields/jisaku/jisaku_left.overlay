@@ -20,7 +20,8 @@
 &roller { status = "okay"; };
 &wheel { status = "okay"; };
 
-/* スティック JT8P: X = D4 (P0.04 / AIN2)、Y = D5 (P0.05 / AIN3)。値は MeKaBu の JT8P と同じで始める */
+/* スティック JT8P: X = D4 (P0.04 / AIN2)、Y = D5 (P0.05 / AIN3)。値は MeKaBu の JT8P と同じで始め、
+   2026-11-29 に触っていない時の実測（横 1887mV・縦 1462mV・ゆれ ±15mV）へ真ん中を合わせた */
 &adc {
     status = "okay";
 };
@@ -31,9 +32,9 @@
         sampling-hz = <100>;
         x-ch {
             io-channels = <&adc 2>;
-            mv-mid = <1600>;
+            mv-mid = <1887>;
             mv-min-max = <1600>;
-            mv-deadzone = <88>;
+            mv-deadzone = <120>;
             scale-multiplier = <1>;
             scale-divisor = <800>;
             invert;
@@ -42,9 +43,9 @@
         };
         y-ch {
             io-channels = <&adc 3>;
-            mv-mid = <1600>;
+            mv-mid = <1462>;
             mv-min-max = <1600>;
-            mv-deadzone = <88>;
+            mv-deadzone = <120>;
             scale-multiplier = <1>;
             scale-divisor = <800>;
             invert;
