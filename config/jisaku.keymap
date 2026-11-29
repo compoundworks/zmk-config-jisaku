@@ -10,7 +10,7 @@
  *   2行目  左 c1..c7 | 右 c1..c6
  *   3行目  左 c1..c7 | 右 c0..c6
  *   4行目  左 c1 c2 c3 c4 c6 c7 c8 | 右 親指 t1 t2 t3・c4 c5 c6
- *   5行目  左の5方向キー FW1..FW5 | 右の5方向キー FW1..FW5（上・右・下・左・押し込み は仮。届いてから確かめる）
+ *   5行目  左の5方向キー FW1..FW5 | 右の5方向キー FW1..FW5（2026-11-29: 左手は押して確かめた＝FW1 左・FW2 下・FW3 右・FW4 上・FW5 押し込み。右手は基板で180度向きが逆なので FW1 右・FW2 上・FW3 左・FW4 下・FW5 押し込み。右手はまだ押して確かめていない）
  * 左 c2..c6・右 c1..c5 の3行が Keyball39 の 5×3。左の c1 と c7・右の c0 と c6 と4行目の右3つは新しく増えた所（仮置き）。
  */
 
@@ -98,7 +98,7 @@
   &kp TAB                &kp E                  &kp I                  &kp A                  &kp O                  &kp MINUS              &mkp MB3                 &kp K                  &kp T                  &kp N                  &kp S                  &kp H                  &kp BSPC
   &kp LSHFT              &kp Z                  &lt 1 X                &kp C                  &kp V                  &kp BSPC               &kp DEL                  &kp ESC                &kp G                  &kp D                  &lt 6 M                &kp J                  &kp B                  &kp ENTER
   &kp LGUI               &kp LSHFT              &kp LCTRL              &kp LALT               &mt LGUI LANG2         &lt 5 TAB              &lt 4 SPACE              &lt 2 LANG1            &lt 1 ENTER            &kp RSHFT              &mkp MB1               &mkp MB3               &mkp MB2
-  &kp LC(UP)             &kp LC(RIGHT)          &kp LC(DOWN)           &kp LC(LEFT)           &kp LG(SPACE)            &kp UP                 &kp RIGHT              &kp DOWN               &kp LEFT               &kp ENTER
+  &kp LC(LEFT)           &kp LC(DOWN)           &kp LC(RIGHT)          &kp LC(UP)             &kp LG(SPACE)            &kp RIGHT              &kp UP                 &kp LEFT               &kp DOWN               &kp ENTER
             >;
             sensor-bindings = <&scroll_v &scroll_h>;
         };
