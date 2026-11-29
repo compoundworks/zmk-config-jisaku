@@ -14,3 +14,10 @@ include:
     snippet: zmk-usb-logging
     cmake-args: -DCONFIG_ANALOG_INPUT_LOG_DBG_RAW=y -DCONFIG_ANALOG_INPUT_LOG_LEVEL_DBG=y -DCONFIG_SENSOR_LOG_LEVEL_DBG=y
     artifact-name: jisaku_left_usb_logging
+  # 試し用（2026-11-30）: 右手（親）の記録を USB で Mac に送る。左手のスティックとローラーの知らせを右手が受け取れているかを見る。
+  # ZMK Studio は USB の口を取り合うので、この版だけ切る
+  - board: seeeduino_xiao_ble
+    shield: jisaku_right
+    snippet: zmk-usb-logging
+    cmake-args: -DCONFIG_ZMK_STUDIO=n
+    artifact-name: jisaku_right_usb_logging
