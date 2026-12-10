@@ -17,6 +17,12 @@
     "BEHAVIOR_NONE": 65535,
     "MACRO_MAX_STEPS": 20,
     "STORAGE_VERSION": 1,
+    "LINK_USB": 0,
+    "LINK_BLE": 1,
+    "LINK_COUNT": 2,
+    "STICK_RECENTER_WINDOW_MS": 200,
+    "STICK_RECENTER_MIN_SAMPLES": 3,
+    "STICK_RECENTER_MAX_PERMILLE": 150,
     "MACRO_CALL_DEPTH": 2,
     "MACRO_WAIT_MAX_MS": 10000,
     "TELEMETRY_LEASE_MS": 60000,
@@ -55,7 +61,8 @@
     {"bit": 8, "name": "ENCODERS", "label": "ローラーと横回しホイール"},
     {"bit": 9, "name": "SPLIT", "label": "左右分割（左手への命令）"},
     {"bit": 10, "name": "SIMULATOR", "label": "練習の相手（実機ではない）"},
-    {"bit": 11, "name": "LOCKING", "label": "ロック（キーの動きを変える命令と危ない命令は、キーボードの上でロックを外した時だけ）"}
+    {"bit": 11, "name": "LOCKING", "label": "ロック（キーの動きを変える命令と危ない命令は、キーボードの上でロックを外した時だけ）"},
+    {"bit": 12, "name": "LINK_BLE", "label": "この版は Bluetooth の通信路（GATT）でもつなげる"}
   ],
   "telemetry": [
     {"bit": 0, "name": "STATUS", "event": "EV_STATUS"},
@@ -155,8 +162,8 @@
     {"op": 2, "name": "STATUS_GET", "group": "hello", "label": "状態",
      "req": [],
      "resp": [
-       {"name": "flags", "type": "u8", "bits": {"UNSAVED": 0, "USB": 1, "BLE": 2, "LEFT": 3, "SIMULATOR": 4, "LOCKED": 5, "LOAD_DROPPED": 6},
-        "note": "LOCKED = ロック中。LOAD_DROPPED = 起動の時に検査を通らず捨てた保存がある"},
+       {"name": "flags", "type": "u8", "bits": {"UNSAVED": 0, "USB": 1, "BLE": 2, "LEFT": 3, "SIMULATOR": 4, "LOCKED": 5, "LOAD_DROPPED": 6, "LOCK_UNAVAILABLE": 7},
+        "note": "LOCKED = ロック中。LOAD_DROPPED = 起動の時に検査を通らず捨てた保存がある。LOCK_UNAVAILABLE = 割り当てにロックを外すキー（&studio_unlock）が無いので、ロックを使っていない"},
        {"name": "top_layer", "type": "u8", "note": "並び順で一番上の効いているレイヤーの id"},
        {"name": "layer_state", "type": "u32", "note": "ビットの位置 = レイヤーの id"},
        {"name": "output", "type": "u8"},
@@ -370,7 +377,7 @@
   "param_groups": [
     {"id": 1, "name": "system", "label": "本体", "device": "both", "params": [
       {"item": 0, "name": "sleep_timeout_min", "type": "int", "min": 0, "max": 240, "default": 30, "unit": "min", "label": "スリープまでの時間（0 = しない）"},
-      {"item": 1, "name": "idle_timeout_s", "type": "int", "min": 5, "max": 3600, "default": 30, "unit": "s", "label": "何もしないと省電力に入るまで"},
+      {"item": 1, "name": "idle_timeout_s", "reserved": true, "type": "int", "min": 5, "max": 3600, "default": 30, "unit": "s", "label": "何もしないと省電力に入るまで（予約・使っていない: ZMK v0.3 では組み立ての時に決まる CONFIG_ZMK_IDLE_TIMEOUT）"},
       {"item": 2, "name": "security_lock", "lock": true, "type": "bool", "default": 1, "label": "ロックを使う（0 = 使わない。変えるのはロックが外れている時だけ）"}
     ]},
     {"id": 2, "name": "typing", "label": "打ち方の既定", "device": "right", "params": [
@@ -402,7 +409,7 @@
       {"item": 70, "name": "inner_deadzone", "type": "int", "min": 0, "max": 500, "default": 75, "scale": 1000, "unit": "permille", "label": "内側の遊び（範囲に対して）"},
       {"item": 71, "name": "outer_deadzone", "type": "int", "min": 0, "max": 500, "default": 0, "scale": 1000, "unit": "permille", "label": "外側の遊び"},
       {"item": 72, "name": "curve", "type": "int", "min": 200, "max": 5000, "default": 1000, "scale": 1000, "unit": "permille", "label": "曲線（指数・1000 = まっすぐ）"},
-      {"item": 73, "name": "recenter_on_boot", "type": "bool", "default": 0, "label": "電源を入れた時に真ん中を取り直す"},
+      {"item": 73, "name": "recenter_on_boot", "type": "bool", "default": 0, "label": "電源を入れた時に真ん中を取り直す（左手がつながった後の 200ms の平均。保存してある真ん中から 15% を越えて外れていれば取り直さない・保存しない）"},
       {"item": 74, "name": "key_directions", "type": "int", "min": 4, "max": 8, "step": 4, "default": 4, "label": "キー入力の向きの数（4／8）"},
       {"item": 75, "name": "key_threshold", "type": "int", "min": 100, "max": 1000, "default": 500, "scale": 1000, "unit": "permille", "label": "キー入力になる倒し具合"}
     ]},

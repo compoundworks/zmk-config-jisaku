@@ -64,7 +64,7 @@ make typecheck TSC=<アプリ>/node_modules/.bin/tsc TS_TYPES=<アプリ>/node_m
 | 何が起きたら | 呼ぶ物 |
 |---|---|
 | 起動 | `conic_init(&core, &hal, &board_defaults)`（`hal.storage_read` があれば中で保存を読む。Zephyr の settings のように読めた物が届く形なら `conic_storage_put()` を1件ずつ） |
-| USB CDC-ACM／GATT からバイトが来た | `conic_rx()` |
+| USB CDC-ACM／GATT からバイトが来た | `conic_rx_from(link)`（`CONIC_LINK_USB`／`CONIC_LINK_BLE`。前からの `conic_rx()` は USB の分） |
 | トラックボール・トラックパッドの動き | `conic_pointing_input()` → 出た `dx dy wheel hwheel` と向きのキーを送る |
 | トラックパッドのドライバーのスクロール | `conic_pointing_scroll_input()` |
 | スティック（左手から届く） | `conic_stick_input()` |
@@ -74,7 +74,9 @@ make typecheck TSC=<アプリ>/node_modules/.bin/tsc TS_TYPES=<アプリ>/node_m
 | 10ms ごと（`conic_next_tick_ms()` が 0 なら止めてよい） | `conic_tick()` → 慣性スクロールの出力を送る |
 | AIM・速くするキー | `conic_pointing_set_modifiers()` |
 | ロックが閉じた・外れた（`&studio_unlock`・自動で閉じた・HAL の `lock_close` で閉じた） | `conic_on_lock_changed()` |
-| ポートが閉じた（DTR が落ちた・BLE が切れた） | `conic_link_closed()`（読みかけの枠・送り直しの覚え・知らせの印を消す） |
+| 通信路が閉じた（USB の DTR が落ちた・Bluetooth が切れた・GATT の通知の購読が止まった） | `conic_link_closed_on(link)`（その通信路の読みかけの枠・送り直しの覚えを消す。今の相手なら知らせも止める。前からの `conic_link_closed()` は USB の分） |
+| 割り当てに `&studio_unlock` が無いのでロックを使わない／また有る | `conic_set_lock_unavailable(true／false)` |
+| 左手がつながった・つながり直した | `conic_stick_recenter_arm(now)`（スティックの真ん中の取り直しを始める） |
 | レイヤーの変わり目などで押しているキーを離した | `conic_stick_keys_forget()`（スティックのキー入力の向きを忘れ、次に倒した時に押し直す） |
 
 HAL（`conic_hal`・NULL の関数は「この版には無い機能」と答える）:
@@ -84,7 +86,7 @@ HAL（`conic_hal`・NULL の関数は「この版には無い機能」と答え�
 - 保存の鍵: パラメーター = `0x01000000 | 番号`（4 バイト）、表 = `0x02000000 | 表 << 16 | 位置`、保存の形の版 = `0x04000000`（u16 = `CONIC_STORAGE_VERSION`。Zephyr の settings では `conic/ver` にして、ほかの物と同じく `conic_storage_put()` に渡す。glue の `key_name`・`load_all_cb` はまだこの鍵を知らない）。SAVE は変わったパラメーターと変わった1件だけを書く。割り当ては `km_save` に任せる。
 - `reboot` は返事を送り終えてから行うよう、少し遅らせて予約する（芯は `reboot` を呼んだ後に返事を送る）。
 - 左手のスティックのドライバーは、芯が遊び・範囲・反転・割り算を受け持つので「真ん中からのずれ（mV）をそのまま」送る設定にする（`mv-deadzone = <0>`・`scale-multiplier = <1>`・`scale-divisor = <1>`・`invert` 無し・`mv-min-max` は大きく）。反転は芯のパラメーター（既定で入）。
-- 1つの `conic_core` は1つのスレッドから呼ぶ。RAM は約 14 KB（Cortex-M4 で `sizeof(conic_core)` = 14448）、コードと定数は約 25 KB（`-Os`）。
+- 1つの `conic_core` は1つのスレッドから呼ぶ。RAM は約 15 KB（Cortex-M4 で `sizeof(conic_core)` = 15048。うち通信路ごとの読み手 = 544 バイト × 2）、コードと定数は約 26 KB（`-Os`）。
 
 ## 自分で決めた事（設計書に書いていない細部）
 
@@ -106,7 +108,7 @@ HAL（`conic_hal`・NULL の関数は「この版には無い機能」と答え�
 - **HELLO の device_uid**: 最後に 8 バイト足した（HELLO の返事は 30 バイト）。HAL の `device_uid` の8バイト（nRF52840 なら FICR の番号）をそのまま出さず、FNV-1a 64（初めの値 0xCBF29CE484222325・掛ける数 0x100000001B3・下の桁から並べる）で混ぜて返す。キーボードごとに違い、毎回同じ。HAL の `device_uid` が NULL・失敗なら全部 0。練習の相手の元は "CONICSIM"。秘密ではなく、アプリがキーボードを見分けるための値（混ぜるのは、チップの番号をそのまま外に出さないため）。
 - **KM_LAYER_SET_NAME** はレイヤーの id で指す（無い id は NOT_FOUND）。芯の中で id → index に直して HAL の `layer_set_name(index)` を呼ぶ。
 - **定義のハッシュ** = 定義の JSON を「鍵の順に並べ・空白なし・UTF-8」にした物の FNV-1a 32。
-- **パラメーターの印**: bit0 = 左手にも届ける、bit1 = 再起動が要る（今は無し）。
+- **パラメーターの印**: bit0 = 左手にも届ける、bit1 = 再起動が要る（今は無し）、bit2 = 予約（定義の `"reserved": true`・生成物の `conic_param_is_reserved()`・TypeScript の `ParamDef.reserved`。受けて覚えるが、ファームウェアは使っていない）。今の予約は `system_idle_timeout_s`（0x0101）だけ: ZMK v0.3 の「何もしないと idle に入るまで」は組み立ての時に決まる `CONFIG_ZMK_IDLE_TIMEOUT`（`app/src/activity.c` の `MAX_IDLE_MS`）で、その場で変える公開の口が無いため。
 - **既定の値**（今のファームウェアと同じ動き）: トラックボール 等倍・CPI 800・オートマウスレイヤー 入（レイヤー7・700ms）・スクロールは 8 カウントで1目盛り（レイヤー6だけ、表7で）。スティック 普段スクロール・レイヤー6でカーソル・反転 入・範囲 1600mV・内側の遊び 75‰（= 120/1600）。スリープ 30 分・省電力 30 秒・2回押し 200ms・コンボ 50ms・ワンショット 1000ms・長押し `&mt` = balanced 200/150・`&lt` = tap-preferred 200/150。
 - **ポインティングの順**: 入／切 → 入れ替え → 反転 → 回転 → 左右上下の倍率 → なめらかさ → 加速 → 使い道（表7で一番上の効いているレイヤーの上書き）→ カーソルの速さ／スクロール／キー入力。中は Q8（1/256 カウント）で持ち、出す時に余りを持ち越す。トラックボールの既定は ZMK の scaler（track-remainders）とビット単位で同じ結果。
 - **なめらかさ** 1〜3 = 溜めた分の 1/2・1/3・1/4 ずつ出す（合計は変わらない。残りは止めて 20ms 後の tick で出す）。
@@ -122,6 +124,19 @@ HAL（`conic_hal`・NULL の関数は「この版には無い機能」と答え�
 - **HELLO の機能の印**: TABLES と TELEMETRY はいつも立つ。KEYMAP・LAYER_EDIT・BLUETOOTH は HAL に関数があれば立つ。残りは `hal.caps`。
 - **練習の相手の behavior**（名前は実機と同じ devicetree のノード名・この順が index）: key_press key_toggle transparent none mod_tap layer_tap grave_escape sticky_key sticky_layer momentary_layer toggle_layer to_layer sysreset bootload bluetooth output caps_word key_repeat mouse_key_press mouse_move mouse_scroll studio_unlock conic_aim conic_boost conic_enc conic_sl、続けて打鍵の conic の behavior conic_macro conic_tap_dance conic_mod_morph conic_mod_tap conic_layer_tap conic_aim_tap conic_boost_tap conic_sticky_key conic_sticky_layer（`conic/zmk/dts/conic_typing.dtsi` と同じ名前）。id は実機の local id と同じく続き番号にせず、0x20 から 5 ずつ飛ばした（key_press = 0x20 … conic_layer_tap = 0xB6・conic_sticky_layer = 0xCA）。一覧と `CONIC_SIM_BEH_*` は `tools/keymap_to_c.py` が `sim/gen/sim_behaviors.h` に作る。keymap の `&m_paren` などは `conic_macro`（param1 = マクロの位置）にした。
 - **behavior の id の確かめ方**: 「その id があるか」で確かめる（KM_SET と表の中の binding。無ければ OUT_OF_RANGE）。芯は `conic_init` の時に HAL の `behavior_info(index)` を `behavior_count` まで回して id を写して持つ（最大 64 個。`conic_core` が 128 バイト増える。失敗する index は飛ばす）。64 個を越えたら写さず、確かめる度に HAL を回す。HAL は変えていない。`behavior_count` は「index の数」として使う（KM_BEHAVIORS の total と、回す上限）。
+
+## 通信路
+
+キーボードは2本の通信路で同じバイトの流れ（COBS + 0x00 の枠）を受ける: `CONIC_LINK_USB`（0・USB のシリアル）と `CONIC_LINK_BLE`（1・Bluetooth の GATT のサービス）。`CONIC_LINK_COUNT` = 2（定義の constants）。
+
+- **読み手**（枠を組み立てる所）と**送り直しの覚え**は通信路ごとに持つ。片方の読みかけの枠が、もう片方の枠と混ざらない。同じ seq でも、別の通信路の頼みは送り直しと見なさない。
+- **返事は、頼みが来た通信路へ返す。**
+- **知らせ（EV_・テレメトリー）は「今の相手」だけへ送る。** 今の相手 = 最後に HELLO を送った通信路。起動の直後は「なし」（HELLO が来るまで知らせは出さない）。別の通信路から HELLO が来たら、今の相手はそちらへ移り、テレメトリーの印は 0 に戻る。今の相手の通信路が閉じたら「なし」になり、印も 0 に戻る。今の相手でない通信路が閉じても、知らせは止まらない。
+- **ロックは通信路によらず1つ。** どの通信路の HELLO でも閉じる。
+- **返事の置き場は1つ**（256 バイト・RAM を増やさないため）。送り直しの頼みが来た時、その間に別の通信路の頼みで置き場が上書きされていたら、中身のある返事は送り直せない: 実行し直さず BUSY を返す（アプリは新しい seq で頼み直す）。中身の無い返事（status だけ）はそのまま送り直す。
+- **HAL**: `tx_link(ctx, link, data, len)` を足した（構造体の最後）。あれば全部これで送る。NULL なら USB の分だけ前からの `tx` で送り、Bluetooth の分は捨てる。HELLO の caps の bit 12（`LINK_BLE`）は `tx_link` がある時だけ立つ。
+- **STATUS に通信路の番号は足していない**: flags の空きは bit 7 の1つだけで、それを「ロックを外すキーが無い」に使ったため。ほかの欄（output など）の空きのビットに入れると、今ある欄の意味が変わるので避けた。アプリは HELLO の caps の `LINK_BLE` で「この版は Bluetooth でもつなげる」事だけが分かり、自分がどの通信路でつないでいるかは自分で知っている。
+- 練習の相手は1本（USB = 0。`tx` だけ）。
 
 ## ロック
 
@@ -154,10 +169,21 @@ ZMK Studio の `&studio_unlock` と同じ考え: キーの動きを変える物�
 - **自動で閉じるまでを延ばす**（HAL の `lock_touch`）のは、ロックが外れている間に、ロックの下の命令が通った時と、ロックの下のパラメーターを変える PARAM_SET・PARAM_RESET が通った時だけ。HELLO・STATUS_GET・読む命令・TELEMETRY_SET・普通の PARAM_SET・SAVE では延ばさない（別のプログラムが STATUS_GET を送り続けるだけで、外れたままにできないように）。
 - ロックの状態が変わった時（`conic_on_lock_changed()`）は、送り直しの覚えを消す（ロックの判定より前の返事を、同じ seq で送り直さない）。
 - **ロック中の変わり方**: TELEMETRY_SET は受けるが KEY の印を落とす（押したキーの位置を流さない）。ロックが閉じた時にも KEY を落とす。BT_INFO はつなぎ先の番地を 0 で返す。STATUS_GET の flags の bit 5 = ロック中。**押したキーの位置以外の知らせ（今のレイヤー・ボールの動き・電池など）は、ロック中も出る**。
+- **ロックを外すキーが無い時**: ZMK につなぐ側は、割り当てに `&studio_unlock` が1つも無い時、ロックを使わない扱いにする（`is_unlocked` がいつも true）。その時は `conic_set_lock_unavailable(c, true)` を呼び、STATUS の flags の bit 7（`LOCK_UNAVAILABLE`）が立つ（変わった時は EV_STATUS）。
 - **残る危険**: ロックが外れている間は、Mac の上のどのプログラムでも（Conic のアプリでなくても）書き換えられる。ロックはキーボードの前にいる人が外した時だけ開く歯止めで、どのアプリが送ったかは見分けない。
 - **HAL**: `is_unlocked`（NULL = いつも外れている・HELLO の LOCKING の印も立たない）・`lock_touch`（NULL = 何もしない）・`binding_validate`（0 = よい・負の数は CONIC_ST_* として返す・NULL = 検査なし。KM_SET と全部の表の binding を、受け取る時と保存から読む時に通す）・`lock_close`（NULL = 何もしない）。
 - **パラメーター `security_lock`**（system・0x0102・0 = 使わない／1 = 使う・既定 1）。0 の時はロックの有無に関わらず全部通り、HELLO でも閉じない。
 - 練習の相手は始めは外れていて、HELLO で閉じる（実機と同じ）。`conic_sim_set_locked(sim, false)`（wasm は `conic_sim_set_locked`・TypeScript は `ConicSim.setLocked()`）で、テストと画面の撮影のために後から外せる。
+
+## スティックの真ん中の取り直し（`stick_recenter_on_boot`）
+
+左手のドライバーは、devicetree の `mv-mid`（決まった値）を引いた「真ん中からのずれ（mV）」を送り、遊び（`CONIC_STICK_GATE_MV` = 30mV）の中では何も送らない。ZMK につなぐ側が遊びの分を足し戻して `conic_stick_input()` に渡す。なので計算部分には、真ん中のずれが遊びより大きい時だけ値が届く。
+
+- 取り直すのは `stick_recenter_on_boot` = 1 の時。始まり = 起動の後の最初のスティックの値、または ZMK につなぐ側が左手がつながった（つながり直した）時に呼ぶ `conic_stick_recenter_arm(now)`。
+- 始まりから 200ms（`CONIC_STICK_RECENTER_WINDOW_MS`）の間に届いた値の平均を、その起動の間の真ん中にする。間が過ぎた後の最初の値で決まる（1回きり。次に arm するまで取り直さない）。
+- 取り直さない時（保存してある真ん中 `center_x_mv`・`center_y_mv` を使う）: 値が 3 個（`CONIC_STICK_RECENTER_MIN_SAMPLES`）に足りない（遊びの中にいて届かない = ずれは 30mV 以内なので取り直さなくてよい）・ゆれ（最大 - 最小）が範囲の 5% を越える（触っていた）・平均が保存してある真ん中から範囲の 15%（`CONIC_STICK_RECENTER_MAX_PERMILLE`・既定の範囲 1600mV なら 240mV）を越えて外れている（倒したまま電源を入れた）。範囲は左右・上下の短い方。
+- 左手がつながり直して取り直せなかった時は、前に取り直した真ん中を使い続ける。
+- 取り直した値は RAM だけ（保存しない・パラメーターの値は書き換えない）。`stick_recenter_on_boot` を 0 にすると、すぐ保存してある真ん中に戻る。EV_STICK の raw は届いた値のまま、nx・ny は取り直した真ん中で計算する。
 
 ## 知らせの期限・SAVE の間・表の中の呼び合い
 
@@ -173,12 +199,12 @@ ZMK Studio の `&studio_unlock` と同じ考え: キーの動きを変える物�
 
 ## テスト
 
-`tests/test_*.c`（102 本）: ロック・知らせの期限・表の中の呼び合い・保存の版（`test_security.c`）・枠の往復と壊れた入力・全部の命令の正常と異常・パラメーターの範囲と保存と捨てると出荷時に戻す・表の検査・ポインティング（既定で等倍、レイヤー6で ZMK の scaler と同じ 1/8、回転・反転・加速・余りの持ち越し・縦か横だけ・慣性・なめらかさ）・スティック（今のドライバーとの一致・遊び・曲線・範囲の端・キー入力のばたつき）・エンコーダー・オートマウスレイヤー・知らせの間引き・レイヤーの id と並び順（並べ替えても表が id に付いたまま・上のレイヤーが勝つ順が変わる・消すと表が空になり id が使い回される・オートマウスレイヤーが切になる）・マクロから別のマクロを呼ぶ（2段まで・輪を拒む）・HELLO の機器の番号・同じ seq の送り直し・保存してある値と保存と違う物の一覧・表をまとめて読む・板の既定に戻す・レイヤーの名前を id で書く・EV_LOG の時刻。
+`tests/test_*.c`（114 本）: 通信路2本・ロックを外すキーが無い印・予約のパラメーター・スティックの真ん中の取り直し（`test_link.c`）・ロック・知らせの期限・表の中の呼び合い・保存の版（`test_security.c`）・枠の往復と壊れた入力・全部の命令の正常と異常・パラメーターの範囲と保存と捨てると出荷時に戻す・表の検査・ポインティング（既定で等倍、レイヤー6で ZMK の scaler と同じ 1/8、回転・反転・加速・余りの持ち越し・縦か横だけ・慣性・なめらかさ）・スティック（今のドライバーとの一致・遊び・曲線・範囲の端・キー入力のばたつき）・エンコーダー・オートマウスレイヤー・知らせの間引き・レイヤーの id と並び順（並べ替えても表が id に付いたまま・上のレイヤーが勝つ順が変わる・消すと表が空になり id が使い回される・オートマウスレイヤーが切になる）・マクロから別のマクロを呼ぶ（2段まで・輪を拒む）・HELLO の機器の番号・同じ seq の送り直し・保存してある値と保存と違う物の一覧・表をまとめて読む・板の既定に戻す・レイヤーの名前を id で書く・EV_LOG の時刻。
 `tests/wasm_roundtrip.test.ts`: wasm を Node で読み、作った TypeScript の符号化で HELLO から表の読み書き・レイヤーの並べ替え・マクロから別のマクロを呼ぶ・保存と違う物の一覧と保存してある値・全部の表をまとめて読んで1件ずつ読んだ物と比べる・板の既定に戻す・同じ seq の送り直し・保存の書き出しと読み込み・知らせまで往復する。
 
 <!-- gen.py: ここから下は定義から作る。手で直さない -->
 
-定義のハッシュ `0xB3581D34`・決まりの版 1・命令 39・パラメーター 127・表 9
+定義のハッシュ `0xDFA72C37`・決まりの版 1・命令 39・パラメーター 127・表 9
 
 ### 命令
 
@@ -187,7 +213,7 @@ ZMK Studio の `&studio_unlock` と同じ考え: キーの動きを変える物�
 | 番号 | 名前 | 意味 | ロック | 頼み | 返事 |
 |---|---|---|---|---|---|
 | 0x01 | HELLO | あいさつ |  | なし | protocol_version u16, schema_hash u32, fw_major u8, fw_minor u8, fw_patch u8, capabilities u32, param_count u16, table_count u8, key_count u8, layer_capacity u8, behavior_count u16, max_payload u16, device_uid bytes[8]（機器ごとの番号（HAL の device_uid の8バイトを FNV-1a 64 で混ぜた物・毎回同じ。無ければ全部 0）） |
-| 0x02 | STATUS_GET | 状態 |  | なし | flags u8（LOCKED = ロック中。LOAD_DROPPED = 起動の時に検査を通らず捨てた保存がある）, top_layer u8（並び順で一番上の効いているレイヤーの id）, layer_state u32（ビットの位置 = レイヤーの id）, output u8, bt_profile u8, battery_right u8, battery_left u8, unsaved_count u16, uptime_ms u32 |
+| 0x02 | STATUS_GET | 状態 |  | なし | flags u8（LOCKED = ロック中。LOAD_DROPPED = 起動の時に検査を通らず捨てた保存がある。LOCK_UNAVAILABLE = 割り当てにロックを外すキー（&studio_unlock）が無いので、ロックを使っていない）, top_layer u8（並び順で一番上の効いているレイヤーの id）, layer_state u32（ビットの位置 = レイヤーの id）, output u8, bt_profile u8, battery_right u8, battery_left u8, unsaved_count u16, uptime_ms u32 |
 | 0x10 | PARAM_DESC | パラメーターの記述（start 番目から入るだけ） |  | start u16 | total u16, items[u8 個]{id u16, type u8, flags u8, min i32, max i32, default i32} |
 | 0x11 | PARAM_GET | パラメーターを読む（番号を並べる・最大 32） |  | ids[u8 個]{id u16} | items[u8 個]{id u16, status u8, value i32} |
 | 0x12 | PARAM_GET_RANGE | 番号の範囲を読む（入り切らない分は next から） |  | first u16, last u16 | next u16（続きの番号。0xFFFF = 終わり）, items[u8 個]{id u16, value i32} |
@@ -237,7 +263,7 @@ ZMK Studio の `&studio_unlock` と同じ考え: キーの動きを変える物�
 | 番号 | 名前 | 意味 | ロック | 最小 | 最大 | 既定 | 単位 |
 |---|---|---|---|---|---|---|---|
 | 0x0100 | system_sleep_timeout_min | スリープまでの時間（0 = しない） |  | 0 | 240 | 30 | min |
-| 0x0101 | system_idle_timeout_s | 何もしないと省電力に入るまで |  | 5 | 3600 | 30 | s |
+| 0x0101 | system_idle_timeout_s | （予約）何もしないと省電力に入るまで（予約・使っていない: ZMK v0.3 では組み立ての時に決まる CONFIG_ZMK_IDLE_TIMEOUT） |  | 5 | 3600 | 30 | s |
 | 0x0102 | system_security_lock | ロックを使う（0 = 使わない。変えるのはロックが外れている時だけ） | 要 | 0 | 1 | 1 |  |
 | 0x0200 | typing_tap_dance_term_ms | 2回押しの間 |  | 50 | 1000 | 200 | ms |
 | 0x0201 | typing_combo_timeout_ms | コンボの同時とみなす間の既定 |  | 10 | 500 | 50 | ms |
@@ -348,7 +374,7 @@ ZMK Studio の `&studio_unlock` と同じ考え: キーの動きを変える物�
 | 0x1246 | stick_inner_deadzone | 内側の遊び（範囲に対して） |  | 0 | 500 | 75 | permille |
 | 0x1247 | stick_outer_deadzone | 外側の遊び |  | 0 | 500 | 0 | permille |
 | 0x1248 | stick_curve | 曲線（指数・1000 = まっすぐ） |  | 200 | 5000 | 1000 | permille |
-| 0x1249 | stick_recenter_on_boot | 電源を入れた時に真ん中を取り直す |  | 0 | 1 | 0 |  |
+| 0x1249 | stick_recenter_on_boot | 電源を入れた時に真ん中を取り直す（左手がつながった後の 200ms の平均。保存してある真ん中から 15% を越えて外れていれば取り直さない・保存しない） |  | 0 | 1 | 0 |  |
 | 0x124A | stick_key_directions | キー入力の向きの数（4／8） |  | 4 | 8 | 4 | （刻み 4） |
 | 0x124B | stick_key_threshold | キー入力になる倒し具合 |  | 100 | 1000 | 500 | permille |
 | 0x2000 | roller_enabled | 入／切 |  | 0 | 1 | 1 |  |

@@ -495,7 +495,9 @@ void conic_init(conic_core *c, const conic_hal *hal, const conic_board_defaults 
     memset(c, 0, sizeof(*c));
     c->hal = hal;
     c->board = board;
-    conic_frame_reader_init(&c->reader);
+    for (int i = 0; i < CONIC_LINK_COUNT; i++) conic_frame_reader_init(&c->readers[i]);
+    c->peer_link = CONIC_LINK_NONE; /* HELLO が来るまで、知らせの行き先なし */
+    c->stick_rc.armed = true;       /* スティックの真ん中の取り直し: 最初の値から始める */
     for (int i = 0; i < CONIC_PARAM_COUNT; i++) c->param_cur[i] = c->param_saved[i] = conic_param_descs[i].def;
     for (int ti = 0; ti < CONIC_TABLE_COUNT; ti++) {
         const conic_table_desc *t = &conic_table_descs[ti];

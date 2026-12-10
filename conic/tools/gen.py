@@ -96,13 +96,15 @@ def expand_params(schema):
                 flags |= 1  # 左手にも届ける
             if "reboot" in p.get("flags", []):
                 flags |= 2
+            if p.get("reserved"):
+                flags |= 4  # 予約（ファームウェアが使っていない）
             params.append({
                 "id": pid, "name": full, "group": group["name"], "group_id": group["id"],
                 "item": p["item"], "item_name": p["name"], "type": ptype,
                 "min": p["min"], "max": p["max"], "default": p["default"], "step": step,
                 "scale": p.get("scale", 1), "unit": p.get("unit", ""), "label": p.get("label", ""),
                 "enum": p.get("enum"), "device": group.get("device", "right"), "flags": flags,
-                "lock": bool(p.get("lock")),
+                "lock": bool(p.get("lock")), "reserved": bool(p.get("reserved")),
             })
     params.sort(key=lambda x: x["id"])
     ids = [p["id"] for p in params]
@@ -417,6 +419,18 @@ def c_header(model):
     a("    }")
     a("}")
     a("")
+    a("/* 予約のパラメーター（定義の \"reserved\": true・PARAM_DESC の flags の bit 2）。受けて覚えるが、ファームウェアは使っていない */")
+    a("static inline bool conic_param_is_reserved(uint16_t id) {")
+    a("    switch (id) {")
+    for p in model["params"]:
+        if p["reserved"]:
+            a(f"    case 0x{p['id']:04X}: /* {p['name']} */")
+    a("        return true;")
+    a("    default:")
+    a("        return false;")
+    a("    }")
+    a("}")
+    a("")
     a("#ifdef CONIC_SCHEMA_DEFINE_TABLES")
     # 表の記述
     fdescs = []
@@ -540,11 +554,11 @@ def ts_schema(model):
         cmds.append(c)
     a(f"export const COMMANDS: CommandDef[] = {js(cmds)};")
     a("")
-    a("export interface ParamDef { id: number; name: string; group: string; groupId: number; item: number; itemName: string; type: 'int' | 'bool' | 'enum'; min: number; max: number; default: number; step: number; scale: number; unit: string; label: string; enum?: string | null; device: string; flags: number; lock: boolean }")
+    a("export interface ParamDef { id: number; name: string; group: string; groupId: number; item: number; itemName: string; type: 'int' | 'bool' | 'enum'; min: number; max: number; default: number; step: number; scale: number; unit: string; label: string; enum?: string | null; device: string; flags: number; lock: boolean; reserved: boolean }")
     params = [{"id": p["id"], "name": p["name"], "group": p["group"], "groupId": p["group_id"], "item": p["item"],
                "itemName": p["item_name"], "type": p["type"], "min": p["min"], "max": p["max"], "default": p["default"],
                "step": p["step"], "scale": p["scale"], "unit": p["unit"], "label": p["label"], "enum": p["enum"],
-               "device": p["device"], "flags": p["flags"], "lock": p["lock"]} for p in model["params"]]
+               "device": p["device"], "flags": p["flags"], "lock": p["lock"], "reserved": p["reserved"]} for p in model["params"]]
     a(f"export const PARAMS: ParamDef[] = {js(params)};")
     a(f"export const ParamId = {js({p['name']: p['id'] for p in model['params']})} as const;")
     a("export type ParamName = keyof typeof ParamId;")
@@ -599,7 +613,7 @@ def readme_section(model):
           "| 番号 | 名前 | 意味 | ロック | 最小 | 最大 | 既定 | 単位 |", "|---|---|---|---|---|---|---|---|"]
     for p in model["params"]:
         unit = p["unit"] + (f"（刻み {p['step']}）" if p["step"] > 1 else "")
-        L.append(f"| 0x{p['id']:04X} | {p['name']} | {p['label']} | {'要' if p['lock'] else ''} | {p['min']} | {p['max']} | {p['default']} | {unit} |")
+        L.append(f"| 0x{p['id']:04X} | {p['name']} | {('（予約）' if p['reserved'] else '') + p['label']} | {'要' if p['lock'] else ''} | {p['min']} | {p['max']} | {p['default']} | {unit} |")
     L += ["", "### 表", "", "| 番号 | 名前 | 意味 | 件数 | 1件のバイト | 1件の並び（offset:名前 型） |", "|---|---|---|---|---|---|"]
     for t in model["tables"]:
         parts = []

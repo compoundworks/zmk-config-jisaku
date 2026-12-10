@@ -375,7 +375,10 @@ TEST(telemetry_stops_on_hello_link_closed_and_after_60s) {
     telem_on(s, CONIC_TELEM_INPUT);
     conic_link_closed(&s->core);
     CHECK_EQ(s->core.telem_mask, 0);
-    CHECK(!s->core.last_req.valid);
+    CHECK(!s->core.link_req[CONIC_LINK_USB].valid);
+    CHECK_EQ(conic_peer_link(&s->core), CONIC_LINK_NONE);
+    t_request(s, CONIC_OP_HELLO, NULL, 0, NULL); /* つなぎ直した */
+    conic_sim_set_locked(s, false);
     telem_on(s, CONIC_TELEM_INPUT | CONIC_TELEM_STATUS);
     conic_sim_advance(s, CONIC_TELEMETRY_LEASE_MS - 100);
     CHECK(s->core.telem_mask != 0);
@@ -397,7 +400,7 @@ TEST(link_closed_drops_half_read_frame) {
     uint8_t half[3] = {5, 1, 2};
     conic_sim_rx(s, half, sizeof(half));
     conic_link_closed(&s->core);
-    CHECK_EQ(s->core.reader.len, 0);
+    CHECK_EQ(s->core.readers[CONIC_LINK_USB].len, 0);
     CHECK_EQ(t_request(s, CONIC_OP_STATUS_GET, NULL, 0, NULL), CONIC_ST_OK);
 }
 

@@ -34,6 +34,10 @@ static conic_sim the_sim;
 
 conic_sim *t_sim(void) {
     conic_sim_init(&the_sim);
+    /* アプリと同じく HELLO で始める（知らせの行き先 = 今の相手が決まる）。HELLO で閉じたロックは、
+     * 人がキーボードの上で外した事にする（ロックのテストは自分で閉じる） */
+    t_request(&the_sim, CONIC_OP_HELLO, NULL, 0, NULL);
+    conic_sim_set_locked(&the_sim, false);
     t_clear_events();
     return &the_sim;
 }

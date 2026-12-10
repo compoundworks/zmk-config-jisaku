@@ -8,7 +8,7 @@
  * 使い方（ZMK につなぐ人向け）:
  *   static conic_core core;
  *   conic_init(&core, &hal, &board_defaults);   既定の値を入れ、hal.storage_read があれば保存した値を読む
- *   conic_rx(&core, bytes, len);                USB／GATT から来たバイト
+ *   conic_rx_from(&core, link, bytes, len);     USB（CONIC_LINK_USB）／GATT（CONIC_LINK_BLE）から来たバイト
  *   conic_pointing_input(&core, dev, dx, dy, now, layer_state, &out);   入力機器の動き
  *   conic_stick_input(...)・conic_encoder_input(...)・conic_on_key(...)
  *   conic_tick(&core, now, &tick_out);          10ms ごと（conic_next_tick_ms が 0 なら止めてよい）
@@ -131,6 +131,9 @@ typedef struct conic_hal {
     void (*lock_touch)(void *ctx);                              /* 外れている間に命令を受けるたびに呼ぶ（自動で閉じるまでを延ばす） */
     int (*binding_validate)(void *ctx, const conic_binding *b); /* 0 = よい。表と KM_SET の binding を通す */
     void (*lock_close)(void *ctx);                              /* ロックを閉じる（HELLO を受けた時に呼ぶ。NULL = 何もしない） */
+    /* 通信路を選んで送る（link = CONIC_LINK_USB／CONIC_LINK_BLE）。あればこちらを使い、tx は使わない。
+     * NULL なら USB の分だけ tx で送り、Bluetooth の分は捨てる（この時 HELLO の LINK_BLE の印は立たない） */
+    void (*tx_link)(void *ctx, uint8_t link, const uint8_t *data, size_t len);
 } conic_hal;
 
 /* HAL の関数が返す負の値は -CONIC_ST_*（例: -CONIC_ST_PERIPHERAL_UNREACHABLE）。それ以外の負は INTERNAL にする。 */
@@ -235,9 +238,12 @@ typedef void (*conic_param_listener)(void *ctx, uint16_t id, int32_t value);
 #define CONIC_BEHAVIOR_CACHE 64
 #endif
 
+/* 直前の頼みの覚え（送り直しのため） */
+typedef struct { bool valid; uint8_t seq, op, status; uint16_t req_crc, resp_len; } conic_req_memo;
+
 typedef struct conic_core {
     const conic_hal *hal;
-    conic_frame_reader reader;
+    conic_frame_reader readers[CONIC_LINK_COUNT]; /* 通信路ごとの読み手（読みかけの枠が混ざらないように） */
     uint8_t tx_raw[CONIC_PACKET_MAX];
     uint8_t tx_frame[CONIC_FRAME_MAX];
     uint8_t resp[CONIC_MAX_PAYLOAD];
@@ -277,7 +283,22 @@ typedef struct conic_core {
     uint8_t layer_order_count;
 
     /* 直前の頼み（同じ seq が続けて来たら、実行せずに前の返事を送り直す。返事の中身は resp に残っている） */
-    struct { bool valid; uint8_t seq, op, status; uint16_t req_crc, resp_len; } last_req;
+    conic_req_memo last_req;                   /* どの通信路でも最後の頼み */
+    conic_req_memo link_req[CONIC_LINK_COUNT]; /* 通信路ごとの送り直しの覚え */
+    uint8_t resp_link;  /* resp に入っている返事の通信路 */
+    uint8_t req_link;   /* 今処理している頼みが来た通信路（返事の行き先） */
+    uint8_t peer_link;  /* 今の相手 = 最後に HELLO を送った通信路（知らせの行き先）。CONIC_LINK_NONE = なし */
+    bool lock_unavailable; /* ロックを外すキーが割り当てに無いので、ロックを使っていない（ZMK につなぐ人が知らせる） */
+
+    /* スティックの真ん中の取り直し（RAM だけ。パラメーターは書き換えない） */
+    struct {
+        bool armed, have_center, window_open;
+        uint32_t t0;
+        int32_t sum_x, sum_y;
+        int16_t min_x, max_x, min_y, max_y;
+        uint8_t n;
+        int16_t cx, cy;
+    } stick_rc;
 
     /* behavior の id の写し（behavior_info を index で回して集めた物）。数が CONIC_BEHAVIOR_CACHE を越えたら
      * 写さず、確かめる度に HAL を回す */
@@ -312,13 +333,28 @@ void conic_load(conic_core *c);
  * CONIC_STORAGE_KEY_VERSION も渡す（どの順でもよい: 版が違えば、それまでに入れた物も既定に戻し、後の物は捨てる） */
 bool conic_storage_put(conic_core *c, uint32_t key, const uint8_t *data, size_t len);
 
+/* ---- 通信路（USB のシリアルと Bluetooth の GATT。同じ COBS + 0x00 の枠）
+ * 返事は頼みが来た通信路へ。知らせ（EV_・テレメトリー）は「今の相手」= 最後に HELLO を送った通信路だけへ。
+ * 今の相手が閉じたら「なし」になり、知らせは出さない。ロックは通信路によらず1つ。 */
+#define CONIC_LINK_NONE 0xFF
+/* その通信路から来たバイト（link = CONIC_LINK_USB／CONIC_LINK_BLE。ほかの番号は捨てる） */
+void conic_rx_from(conic_core *c, uint8_t link, const uint8_t *data, size_t len);
+/* その通信路が閉じた（USB の DTR が落ちた・Bluetooth が切れた・GATT の通知の購読が止まった）:
+ * その通信路の読みかけの枠・送り直しの覚えを消す。今の相手なら、相手を「なし」にし、知らせの印を 0 にする */
+void conic_link_closed_on(conic_core *c, uint8_t link);
+/* 前からある口（USB の分）: conic_rx = conic_rx_from(c, CONIC_LINK_USB, …)、conic_link_closed = conic_link_closed_on(c, CONIC_LINK_USB) */
 void conic_rx(conic_core *c, const uint8_t *data, size_t len);
-/* 1つの packet を処理する（テストと、枠を自分で外す通信路のため） */
-void conic_handle_packet(conic_core *c, const conic_packet *p);
-/* 直前の頼みの覚えを消す（通信路をつなぎ直した時に、ZMK につなぐ人が呼ぶ。HELLO でも消える） */
-void conic_forget_last_request(conic_core *c);
-/* ポートが閉じた（DTR が落ちた）時に ZMK につなぐ人が呼ぶ: 読みかけの枠・送り直しの覚え・知らせの印を全部消す */
 void conic_link_closed(conic_core *c);
+/* 今の相手の通信路（CONIC_LINK_NONE = なし） */
+uint8_t conic_peer_link(const conic_core *c);
+/* 1つの packet を処理する（テストと、枠を自分で外す通信路のため。USB から来た物として扱う） */
+void conic_handle_packet(conic_core *c, const conic_packet *p);
+void conic_handle_packet_from(conic_core *c, uint8_t link, const conic_packet *p);
+/* 送り直しの覚えを全部の通信路で消す（HELLO でもその通信路の分が消える） */
+void conic_forget_last_request(conic_core *c);
+/* 割り当てにロックを外すキー（&studio_unlock）が無いので、ロックを使っていない（is_unlocked がいつも true）時に
+ * ZMK につなぐ人が呼ぶ。STATUS の flags の bit 7 に出す（変わった時は EV_STATUS） */
+void conic_set_lock_unavailable(conic_core *c, bool unavailable);
 /* ロックの状態が変わった時に ZMK につなぐ人が呼ぶ（閉じたら KEY の知らせを止め、EV_STATUS を出す） */
 void conic_on_lock_changed(conic_core *c);
 /* 今ロック中か（security_lock が 0、または HAL に is_unlocked が無ければ、いつも false） */
@@ -407,6 +443,14 @@ bool conic_automouse_active(const conic_core *c, uint8_t dev);
 /* スティックのキー入力の向きを忘れる（ZMK につなぐ人が、レイヤーの変わり目などで押しているキーを離した後に呼ぶ。
  * 次に倒した時に押し直す） */
 void conic_stick_keys_forget(conic_core *c);
+/* スティックの真ん中の取り直し（stick_recenter_on_boot = 1 の時）を、t_ms から始める。ZMK につなぐ人が、左手が
+ * つながった（つながり直した）時に呼ぶ。conic_init の後は、最初のスティックの値から始まる。
+ * 始めてから CONIC_STICK_RECENTER_WINDOW_MS の間の値の平均を、その起動の間の真ん中にする（RAM だけ）。
+ * 値が CONIC_STICK_RECENTER_MIN_SAMPLES 個に足りない（遊びの中で値が届かない）・ゆれが大きい・保存してある
+ * 真ん中から範囲の CONIC_STICK_RECENTER_MAX_PERMILLE ‰ を越えて外れている時は、取り直さない */
+void conic_stick_recenter_arm(conic_core *c, uint32_t t_ms);
+/* 今使っているスティックの真ん中（mV。取り直していなければ保存してある値） */
+void conic_stick_center(const conic_core *c, int32_t *cx, int32_t *cy);
 
 /* ---------------------------------------------------------------- 知らせ */
 

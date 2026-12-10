@@ -8,21 +8,32 @@
 
 void conic_send(conic_core *c, uint8_t kind, uint8_t seq, uint8_t op, uint8_t status, const uint8_t *payload,
                 size_t len) {
-    if (!c->hal || !c->hal->tx) return;
+    if (!c->hal) return;
+    /* 返事は頼みが来た通信路へ、知らせは今の相手（最後に HELLO を送った通信路）へ */
+    uint8_t link = kind == CONIC_KIND_RESPONSE ? c->req_link : c->peer_link;
+    if (link >= CONIC_LINK_COUNT) return; /* 今の相手なし: 知らせは出さない */
+    if (!c->hal->tx_link && (!c->hal->tx || link != CONIC_LINK_USB)) return;
     size_t n = conic_packet_build(kind, seq, op, status, payload, len, c->tx_frame, sizeof(c->tx_frame));
-    if (n) c->hal->tx(c->hal->ctx, c->tx_frame, n);
+    if (!n) return;
+    if (c->hal->tx_link) c->hal->tx_link(c->hal->ctx, link, c->tx_frame, n);
+    else c->hal->tx(c->hal->ctx, c->tx_frame, n);
 }
 
 void conic_send_event(conic_core *c, uint8_t op, const uint8_t *payload, size_t len) {
     conic_send(c, CONIC_KIND_EVENT, 0, op, 0, payload, len);
 }
 
-void conic_rx(conic_core *c, const uint8_t *data, size_t len) {
+void conic_rx_from(conic_core *c, uint8_t link, const uint8_t *data, size_t len) {
+    if (link >= CONIC_LINK_COUNT) return;
     conic_packet p;
     for (size_t i = 0; i < len; i++) {
-        if (conic_frame_reader_push(&c->reader, data[i], &p)) conic_handle_packet(c, &p);
+        if (conic_frame_reader_push(&c->readers[link], data[i], &p)) conic_handle_packet_from(c, link, &p);
     }
 }
+
+void conic_rx(conic_core *c, const uint8_t *data, size_t len) { conic_rx_from(c, CONIC_LINK_USB, data, len); }
+
+uint8_t conic_peer_link(const conic_core *c) { return c->peer_link; }
 
 static uint32_t now(conic_core *c) { return c->hal && c->hal->now_ms ? c->hal->now_ms(c->hal->ctx) : c->now; }
 
@@ -37,7 +48,8 @@ size_t conic_status_encode(conic_core *c, uint8_t *o) {
     uint16_t unsaved = conic_unsaved_count(c);
     uint8_t flags = (uint8_t)((unsaved ? 1 : 0) | (ds.usb_connected ? 2 : 0) | (ds.ble_connected ? 4 : 0) |
                               (ds.left_connected ? 8 : 0) | ((c->hal && (c->hal->caps & CONIC_CAP_SIMULATOR)) ? 16 : 0) |
-                              (conic_is_locked(c) ? 32 : 0) | (c->load_dropped ? 64 : 0));
+                              (conic_is_locked(c) ? 32 : 0) | (c->load_dropped ? 64 : 0) |
+                              (c->lock_unavailable ? 128 : 0));
     o[0] = flags;
     o[1] = top;
     conic_put_u32(o + 2, ls);
@@ -66,6 +78,7 @@ static int op_hello(conic_core *c, const conic_packet *p, size_t *n) {
     if (c->hal && c->hal->layer_add) caps |= CONIC_CAP_LAYER_EDIT;
     if (c->hal && c->hal->bt_select) caps |= CONIC_CAP_BLUETOOTH;
     if (c->hal && c->hal->is_unlocked) caps |= CONIC_CAP_LOCKING;
+    if (c->hal && c->hal->tx_link) caps |= CONIC_CAP_LINK_BLE;
     conic_put_u32(o + 9, caps);
     conic_put_u16(o + 13, CONIC_PARAM_COUNT);
     o[15] = CONIC_TABLE_COUNT;
@@ -684,7 +697,16 @@ static const struct {
     {CONIC_OP_OUTPUT_SELECT, op_output_select},
 };
 
-void conic_forget_last_request(conic_core *c) { c->last_req.valid = false; }
+void conic_forget_last_request(conic_core *c) {
+    c->last_req.valid = false;
+    for (int i = 0; i < CONIC_LINK_COUNT; i++) c->link_req[i].valid = false;
+}
+
+void conic_set_lock_unavailable(conic_core *c, bool unavailable) {
+    if (c->lock_unavailable == unavailable) return;
+    c->lock_unavailable = unavailable;
+    conic_status_poll(c); /* 知らせを流していれば EV_STATUS */
+}
 
 bool conic_lock_in_use(const conic_core *c) {
     return c->hal && c->hal->is_unlocked && conic_param(c, CONIC_PID_SYSTEM_SECURITY_LOCK) != 0;
@@ -692,11 +714,17 @@ bool conic_lock_in_use(const conic_core *c) {
 
 bool conic_is_locked(const conic_core *c) { return conic_lock_in_use(c) && !c->hal->is_unlocked(c->hal->ctx); }
 
-void conic_link_closed(conic_core *c) {
-    conic_frame_reader_init(&c->reader);
-    conic_forget_last_request(c); /* 送り直しの覚えもここで消す */
-    c->telem_mask = 0;
+void conic_link_closed_on(conic_core *c, uint8_t link) {
+    if (link >= CONIC_LINK_COUNT) return;
+    conic_frame_reader_init(&c->readers[link]);
+    c->link_req[link].valid = false; /* 送り直しの覚えもここで消す */
+    if (c->peer_link == link) {      /* 今の相手が閉じた: 知らせを止める */
+        c->peer_link = CONIC_LINK_NONE;
+        c->telem_mask = 0;
+    }
 }
+
+void conic_link_closed(conic_core *c) { conic_link_closed_on(c, CONIC_LINK_USB); }
 
 void conic_on_lock_changed(conic_core *c) {
     conic_forget_last_request(c); /* 送り直しで、ロックの判定の前の返事を返さない */
@@ -711,8 +739,11 @@ int conic_binding_check_hal(const conic_core *c, const conic_binding *b) {
     return rc < 0 ? conic_hal_status(rc) : CONIC_ST_OUT_OF_RANGE;
 }
 
-void conic_handle_packet(conic_core *c, const conic_packet *p) {
-    if (p->kind != CONIC_KIND_REQUEST || !c->hal) return;
+void conic_handle_packet(conic_core *c, const conic_packet *p) { conic_handle_packet_from(c, CONIC_LINK_USB, p); }
+
+void conic_handle_packet_from(conic_core *c, uint8_t link, const conic_packet *p) {
+    if (p->kind != CONIC_KIND_REQUEST || !c->hal || link >= CONIC_LINK_COUNT) return;
+    c->req_link = link;
     if (p->len > CONIC_MAX_PAYLOAD) {
         conic_send(c, CONIC_KIND_RESPONSE, p->seq, p->op, CONIC_ST_BAD_ARGS, NULL, 0);
         return;
@@ -721,8 +752,9 @@ void conic_handle_packet(conic_core *c, const conic_packet *p) {
      * seq 0 は見ない。HELLO はいつも実行し、覚えを消す（つなぎ直した直後の偶然の一致を避ける） */
     uint16_t crc = conic_crc16(p->payload, p->len);
     if (p->op == CONIC_OP_HELLO) {
-        conic_forget_last_request(c);
-        c->telem_mask = 0; /* つなぎ直した相手に前の知らせを流し続けない */
+        c->link_req[link].valid = false;
+        c->telem_mask = 0;     /* つなぎ直した相手に前の知らせを流し続けない */
+        c->peer_link = link;   /* 今の相手はこの通信路（知らせはここだけへ） */
         /* 新しくつないだ相手は必ず HELLO を送る: ロックを閉じる（ポートの開け閉めを見逃しても外れたままにしない） */
         if (conic_lock_in_use(c) && c->hal->lock_close) {
             bool was_locked = conic_is_locked(c);
@@ -730,9 +762,14 @@ void conic_handle_packet(conic_core *c, const conic_packet *p) {
             if (!was_locked && conic_is_locked(c)) conic_on_lock_changed(c);
         }
     }
-    if (p->seq != 0 && c->last_req.valid && c->last_req.seq == p->seq && c->last_req.op == p->op &&
-        c->last_req.req_crc == crc) {
-        conic_send(c, CONIC_KIND_RESPONSE, p->seq, p->op, c->last_req.status, c->resp, c->last_req.resp_len);
+    /* 送り直しの覚えは通信路ごと。返事の中身の置き場（resp）は1つなので、別の通信路の頼みで上書きされていたら、
+     * 中身のある返事は送り直せない: 実行し直さず BUSY を返す（アプリは新しい seq で頼み直す） */
+    if (p->seq != 0 && c->link_req[link].valid && c->link_req[link].seq == p->seq && c->link_req[link].op == p->op &&
+        c->link_req[link].req_crc == crc) {
+        if (c->link_req[link].resp_len && c->resp_link != link)
+            conic_send(c, CONIC_KIND_RESPONSE, p->seq, p->op, CONIC_ST_BUSY, NULL, 0);
+        else
+            conic_send(c, CONIC_KIND_RESPONSE, p->seq, p->op, c->link_req[link].status, c->resp, c->link_req[link].resp_len);
         return;
     }
     size_t n = 0;
@@ -765,5 +802,7 @@ void conic_handle_packet(conic_core *c, const conic_packet *p) {
     c->last_req.status = (uint8_t)st;
     c->last_req.req_crc = crc;
     c->last_req.resp_len = (uint16_t)n;
+    c->link_req[link] = c->last_req;
+    c->resp_link = link;
     conic_status_poll(c);
 }

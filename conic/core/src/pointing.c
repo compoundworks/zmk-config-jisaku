@@ -270,10 +270,79 @@ static int32_t norm_axis(int32_t v, int32_t range_neg, int32_t range_pos, int32_
     return v < 0 ? -n : n;
 }
 
+/* ---------------------------------------------------------------- スティックの真ん中の取り直し */
+
+#define STICK_RECENTER_SPREAD_PERMILLE 50 /* 取り直す間のゆれ（最大 - 最小）が範囲のこの ‰ を越えたら、触っていたと見る */
+
+void conic_stick_center(const conic_core *c, int32_t *cx, int32_t *cy) {
+    if (c->stick_rc.have_center && conic_param(c, CONIC_PID_STICK_RECENTER_ON_BOOT)) {
+        *cx = c->stick_rc.cx;
+        *cy = c->stick_rc.cy;
+        return;
+    }
+    *cx = conic_param(c, CONIC_PID_STICK_CENTER_X_MV);
+    *cy = conic_param(c, CONIC_PID_STICK_CENTER_Y_MV);
+}
+
+void conic_stick_recenter_arm(conic_core *c, uint32_t t) {
+    /* 前に取り直した真ん中（have_center・cx・cy）は、新しく取り直せるまで使い続ける */
+    c->stick_rc.sum_x = c->stick_rc.sum_y = 0;
+    c->stick_rc.n = 0;
+    c->stick_rc.armed = true;
+    c->stick_rc.window_open = true;
+    c->stick_rc.t0 = t;
+}
+
+static int32_t imin32(int32_t a, int32_t b) { return a < b ? a : b; }
+
+static void stick_recenter_finish(conic_core *c) {
+    c->stick_rc.armed = c->stick_rc.window_open = false;
+    if (c->stick_rc.n < CONIC_STICK_RECENTER_MIN_SAMPLES) return; /* 遊びの中で値が届かなかった: 保存してある真ん中で足りる */
+    int32_t ax = c->stick_rc.sum_x / c->stick_rc.n, ay = c->stick_rc.sum_y / c->stick_rc.n;
+    int32_t rx = imin32(conic_param(c, CONIC_PID_STICK_RANGE_LEFT_MV), conic_param(c, CONIC_PID_STICK_RANGE_RIGHT_MV));
+    int32_t ry = imin32(conic_param(c, CONIC_PID_STICK_RANGE_UP_MV), conic_param(c, CONIC_PID_STICK_RANGE_DOWN_MV));
+    int32_t sx = conic_param(c, CONIC_PID_STICK_CENTER_X_MV), sy = conic_param(c, CONIC_PID_STICK_CENTER_Y_MV);
+    /* 触っていた（ゆれが大きい）・倒したまま電源を入れた（保存してある真ん中から大きく外れている）: 取り直さない */
+    if ((int64_t)(c->stick_rc.max_x - c->stick_rc.min_x) * 1000 > (int64_t)rx * STICK_RECENTER_SPREAD_PERMILLE) return;
+    if ((int64_t)(c->stick_rc.max_y - c->stick_rc.min_y) * 1000 > (int64_t)ry * STICK_RECENTER_SPREAD_PERMILLE) return;
+    if (iabs64(ax - sx) * 1000 > (int64_t)rx * CONIC_STICK_RECENTER_MAX_PERMILLE) return;
+    if (iabs64(ay - sy) * 1000 > (int64_t)ry * CONIC_STICK_RECENTER_MAX_PERMILLE) return;
+    c->stick_rc.have_center = true;
+    c->stick_rc.cx = (int16_t)ax;
+    c->stick_rc.cy = (int16_t)ay;
+}
+
+static void stick_recenter_feed(conic_core *c, int16_t x, int16_t y, uint32_t t) {
+    if (!c->stick_rc.armed || !conic_param(c, CONIC_PID_STICK_RECENTER_ON_BOOT)) return;
+    if (!c->stick_rc.window_open) { /* 起動の後: 最初の値から始める */
+        c->stick_rc.window_open = true;
+        c->stick_rc.t0 = t;
+    }
+    if (t - c->stick_rc.t0 >= CONIC_STICK_RECENTER_WINDOW_MS) {
+        stick_recenter_finish(c);
+        return;
+    }
+    if (c->stick_rc.n == 0) {
+        c->stick_rc.min_x = c->stick_rc.max_x = x;
+        c->stick_rc.min_y = c->stick_rc.max_y = y;
+    }
+    if (x < c->stick_rc.min_x) c->stick_rc.min_x = x;
+    if (x > c->stick_rc.max_x) c->stick_rc.max_x = x;
+    if (y < c->stick_rc.min_y) c->stick_rc.min_y = y;
+    if (y > c->stick_rc.max_y) c->stick_rc.max_y = y;
+    if (c->stick_rc.n < 255) {
+        c->stick_rc.sum_x += x;
+        c->stick_rc.sum_y += y;
+        c->stick_rc.n++;
+    }
+}
+
 void conic_stick_normalize(const conic_core *c, int32_t rx, int32_t ry, int32_t *nx, int32_t *ny) {
     const uint8_t d = CONIC_DEV_STICK;
-    int32_t x = rx - conic_param(c, CONIC_PID_STICK_CENTER_X_MV);
-    int32_t y = ry - conic_param(c, CONIC_PID_STICK_CENTER_Y_MV);
+    int32_t cx, cy;
+    conic_stick_center(c, &cx, &cy);
+    int32_t x = rx - cx;
+    int32_t y = ry - cy;
     int32_t inner = conic_param(c, CONIC_PID_STICK_INNER_DEADZONE);
     int32_t outer = conic_param(c, CONIC_PID_STICK_OUTER_DEADZONE);
     int32_t curve = conic_param(c, CONIC_PID_STICK_CURVE);
@@ -314,6 +383,7 @@ void conic_stick_input(conic_core *c, int16_t rx, int16_t ry, uint32_t t, uint32
     c->now = t;
     conic_ptr_state *s = &c->ptr[dev];
     int32_t nx, ny;
+    stick_recenter_feed(c, rx, ry, t);
     conic_stick_normalize(c, rx, ry, &nx, &ny);
     c->stick_norm_x = (int16_t)nx;
     c->stick_norm_y = (int16_t)ny;

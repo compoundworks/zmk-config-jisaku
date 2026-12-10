@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 #define CONIC_PROTOCOL_VERSION 1
-#define CONIC_SCHEMA_HASH 0xB3581D34u
+#define CONIC_SCHEMA_HASH 0xDFA72C37u
 #define CONIC_MAX_PAYLOAD 256
 #define CONIC_KEY_COUNT 62
 #define CONIC_LAYER_CAPACITY 12
@@ -15,6 +15,12 @@
 #define CONIC_BEHAVIOR_NONE 65535
 #define CONIC_MACRO_MAX_STEPS 20
 #define CONIC_STORAGE_VERSION 1
+#define CONIC_LINK_USB 0
+#define CONIC_LINK_BLE 1
+#define CONIC_LINK_COUNT 2
+#define CONIC_STICK_RECENTER_WINDOW_MS 200
+#define CONIC_STICK_RECENTER_MIN_SAMPLES 3
+#define CONIC_STICK_RECENTER_MAX_PERMILLE 150
 #define CONIC_MACRO_CALL_DEPTH 2
 #define CONIC_MACRO_WAIT_MAX_MS 10000
 #define CONIC_TELEMETRY_LEASE_MS 60000
@@ -128,6 +134,7 @@ static inline bool conic_op_locked_when_dirty(uint8_t op) {
 #define CONIC_CAP_SPLIT (1u << 9)
 #define CONIC_CAP_SIMULATOR (1u << 10)
 #define CONIC_CAP_LOCKING (1u << 11)
+#define CONIC_CAP_LINK_BLE (1u << 12)
 
 /* 知らせの印 */
 #define CONIC_TELEM_STATUS (1u << 0)
@@ -650,7 +657,7 @@ typedef struct {
 #ifdef CONIC_SCHEMA_DEFINE_TABLES
 static const conic_param_desc conic_param_descs[CONIC_PARAM_COUNT] = {
     {0x0100, 0, 1, 0, 240, 30, 1}, /* system_sleep_timeout_min */
-    {0x0101, 0, 1, 5, 3600, 30, 1}, /* system_idle_timeout_s */
+    {0x0101, 0, 5, 5, 3600, 30, 1}, /* system_idle_timeout_s */
     {0x0102, 1, 1, 0, 1, 1, 1}, /* system_security_lock */
     {0x0200, 0, 0, 50, 1000, 200, 1}, /* typing_tap_dance_term_ms */
     {0x0201, 0, 0, 10, 500, 50, 1}, /* typing_combo_timeout_ms */
@@ -788,6 +795,16 @@ static inline bool conic_param_needs_unlock(uint16_t id) {
     case 0x1129: /* trackpad_mode */
     case 0x1131: /* trackpad_am_layer */
     case 0x1229: /* stick_mode */
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* 予約のパラメーター（定義の "reserved": true・PARAM_DESC の flags の bit 2）。受けて覚えるが、ファームウェアは使っていない */
+static inline bool conic_param_is_reserved(uint16_t id) {
+    switch (id) {
+    case 0x0101: /* system_idle_timeout_s */
         return true;
     default:
         return false;

@@ -238,6 +238,8 @@ eq(c.must('STATUS_GET').unsaved_count, 0, '保存したら変更なし');
 const blob = c.sim.exportStorage();
 const c2 = await newClient();
 eq(c2.sim.importStorage(blob), true, '保存の中身を入れる');
+eq(c2.call('HELLO').status, Status.OK, '新しい相手にもあいさつ（知らせの行き先 = 今の相手が決まる）');
+c2.sim.setLocked(false);
 eq((c2.must('PARAM_GET', { ids: [ParamId.trackball_cpi] }).items as { value: number }[])[0].value, 1600, '入れた後も CPI 1600');
 eq(decodeEntry('macro', c2.must('TABLE_GET', { table: TableId.macro, index: 5 }).data as Uint8Array), newMacro, '入れた後もマクロ');
 eq(c2.must('KM_LAYER_INFO', { index: 4 }).name, 'アプリ', '入れた後もレイヤーの名前');
