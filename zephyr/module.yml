@@ -1,3 +1,7 @@
 build:
+  # Conic の ZMK 側（conic/zmk）。ソースは ZMK 本体の `app` に入れる（理由は conic/zmk/NOTES.md の「確かめ A」）
+  cmake: conic/zmk
+  kconfig: conic/zmk/Kconfig
   settings:
     board_root: .
+    dts_root: conic/zmk

@@ -132,3 +132,13 @@
         };
     };
 };
+
+/*
+ * conic（conic/zmk）: Conic のアプリとやり取りする2つ目の USB シリアル（CDC-ACM）。
+ * ZMK Studio の口（snippet の chosen zmk,studio-rpc-uart）とは別。読み書きは conic/zmk/src/link_uart.c
+ */
+&zephyr_udc0 {
+    conic_link_uart: conic_link_uart {
+        compatible = "zephyr,cdc-acm-uart";
+    };
+};

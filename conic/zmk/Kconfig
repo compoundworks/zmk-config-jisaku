@@ -1,0 +1,97 @@
+# Conic: the ZMK side of the Conic runtime (conic/zmk). See NOTES.md.
+
+menuconfig CONIC
+	bool "Conic runtime module"
+	help
+	  Conic additions to ZMK. Enable on both halves.
+	  The sources are added to ZMK's own `app` library (not a separate
+	  zephyr_library) so that Conic's event listeners are linked before
+	  ZMK's hold-tap / combo / keymap listeners (NOTES.md, check A).
+
+if CONIC
+
+config CONIC_CENTRAL
+	bool "Conic central part (the half that talks to the host: right)"
+	depends on !ZMK_SPLIT || ZMK_SPLIT_ROLE_CENTRAL
+	help
+	  Key listener, Conic Link, and commands sent to the peripheral half.
+
+config CONIC_KEY_LISTENER
+	bool "Listen to position_state_changed before ZMK's hold-tap / combo / keymap"
+	default y
+	depends on CONIC_CENTRAL
+	help
+	  Stage 1: pass-through only.
+
+config CONIC_LISTENER_ORDER_CHECK
+	bool "Check that the Conic key listener comes first"
+	default y
+	depends on CONIC_KEY_LISTENER
+	help
+	  After linking, scripts/check_listener_order.py reads the ELF symbol
+	  table and fails the build if Conic's position_state_changed
+	  subscription is not placed before behavior_hold_tap / combo / keymap.
+	  The same check also runs once at boot and logs an error.
+
+config CONIC_LINK_USB
+	bool "Conic Link over a dedicated USB CDC-ACM (devicetree label conic_link_uart)"
+	depends on CONIC_CENTRAL
+	depends on $(dt_nodelabel_enabled,conic_link_uart)
+	depends on USB_CDC_ACM && UART_INTERRUPT_DRIVEN
+	select RING_BUFFER
+	select UART_LINE_CTRL
+	help
+	  A second CDC-ACM, separate from the one ZMK Studio uses. Received
+	  bytes go to conic_link_on_bytes() on a dedicated thread; replies
+	  are sent with conic_link_send().
+
+if CONIC_LINK_USB
+
+config CONIC_LINK_RX_BUF_SIZE
+	int "Receive ring buffer size (bytes)"
+	default 1024
+
+config CONIC_LINK_TX_BUF_SIZE
+	int "Transmit ring buffer size (bytes)"
+	default 1024
+
+config CONIC_LINK_THREAD_STACK_SIZE
+	int "Conic Link thread stack size"
+	default 2048
+
+config CONIC_LINK_THREAD_PRIORITY
+	int "Conic Link thread priority"
+	default 10
+
+config CONIC_LINK_TX_TIMEOUT_MS
+	int "How long conic_link_send() waits for room in the transmit buffer (ms)"
+	default 100
+
+endif # CONIC_LINK_USB
+
+config CONIC_BT_NAME_SYNC
+	bool "Use CONFIG_BT_DEVICE_NAME even if an older name is stored in settings"
+	default y
+	depends on CONIC_CENTRAL && BT_DEVICE_NAME_DYNAMIC && BT_SETTINGS
+	help
+	  With BT_DEVICE_NAME_DYNAMIC (ZMK implies it), Zephyr stores the
+	  Bluetooth name in settings ("bt/name") on the first boot and keeps
+	  using the stored name afterwards, so changing ZMK_KEYBOARD_NAME does
+	  not change the advertised / GAP name. This sets the name from
+	  Kconfig again after settings are loaded (before ZMK starts
+	  advertising) when they differ. Bonds are not touched.
+
+config CONIC_PERIPHERAL_CMD
+	bool "Reset / bootloader commands for the peripheral half"
+	default y
+	depends on CONIC_CENTRAL && ZMK_SPLIT
+	help
+	  conic_peripheral_bootloader() / conic_peripheral_reset() run the
+	  stock &bootloader / &sys_reset behaviors on the peripheral through
+	  zmk_split_central_invoke_behavior(), without a key press.
+
+module = CONIC
+module-str = conic
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # CONIC

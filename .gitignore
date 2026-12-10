@@ -1,0 +1,4 @@
+
+# local build (~/conic-fw): west workspace top is ~/conic-fw, so zephyr/zmk/modules are outside this repo
+/build/
+/.west/

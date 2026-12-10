@@ -186,5 +186,26 @@
             >;
             sensor-bindings = <&scroll_v &scroll_h>;
         };
+
+        /*
+         * 予備のレイヤー 4枚（id 8〜11）。status = "reserved" は Studio を入れた右手の組み立てでだけ数に入り、
+         * 普段は使われない。ZMK Studio や conic から zmk_keymap_add_layer() で有効にする
+         * （ZMK の docs「Including Extra Layers」と同じ書き方）。上の8枚の中身と番号は変えていない
+         */
+        spare_layer_8 {
+            status = "reserved";
+        };
+
+        spare_layer_9 {
+            status = "reserved";
+        };
+
+        spare_layer_10 {
+            status = "reserved";
+        };
+
+        spare_layer_11 {
+            status = "reserved";
+        };
     };
 };
