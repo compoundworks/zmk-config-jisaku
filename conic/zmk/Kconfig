@@ -65,6 +65,44 @@ config CONIC_LINK_THREAD_PRIORITY
 
 endif # CONIC_LINK_USB
 
+config CONIC_LINK_BLE
+	bool "Conic Link over Bluetooth (GATT service A05F0000-E4E1-45ED-9AF1-A5C0B9FBDCCA)"
+	depends on CONIC_CENTRAL && CONIC_CORE && ZMK_BLE
+	default y
+	select RING_BUFFER
+	help
+	  The same byte stream as CONIC_LINK_USB, over a GATT service of the half that talks to
+	  the host (src/link_ble.c, NOTES.md「Bluetooth の通信路」). Encrypted links only. Not
+	  advertised. Uses the Bluetooth settings ZMK Studio's BLE transport uses (ATT MTU from
+	  CONFIG_BT_L2CAP_TX_MTU, no extra buffers).
+
+if CONIC_LINK_BLE
+
+config CONIC_LINK_BLE_RX_BUF_SIZE
+	int "Bluetooth receive buffer (bytes; a write that does not fit is dropped whole)"
+	default 1024
+
+config CONIC_LINK_BLE_TX_BUF_SIZE
+	int "Bluetooth send queue (bytes; a frame that does not fit is dropped whole)"
+	default 2048
+
+config CONIC_LINK_BLE_THREAD_STACK_SIZE
+	int "Bluetooth send thread stack size"
+	default 1024
+
+config CONIC_LINK_BLE_THREAD_PRIORITY
+	int "Bluetooth send thread priority"
+	default 10
+
+config CONIC_LINK_BLE_PREF_LATENCY
+	int "Peripheral latency asked for while the app has Notify on"
+	default 10
+	help
+	  The same as ZMK Studio's BLE transport (CONFIG_ZMK_STUDIO_TRANSPORT_BLE_PREF_LATENCY).
+	  Put back to CONFIG_BT_PERIPHERAL_PREF_LATENCY when Notify goes off.
+
+endif # CONIC_LINK_BLE
+
 config CONIC_BT_NAME_SYNC
 	bool "Use CONFIG_BT_DEVICE_NAME even if an older name is stored in settings"
 	default y
@@ -160,6 +198,7 @@ config CONIC_TYPING_MACRO_MAX_HELD
 
 config CONIC_TYPING_TEST
 	bool "Test-only behavior conic,behavior-test-table (writes tables from the keymap)"
+	select RING_BUFFER
 	help
 	  For conic/zmk/tests only. Never enable on the keyboard.
 

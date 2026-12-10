@@ -88,17 +88,20 @@ void conic_link_on_bytes(const uint8_t *data, size_t len) {
 #endif
 
 static void drain_rx(void) {
+    /* ZMK Studio can reorder layers without an event; refresh the copy before each request batch. */
     const uint8_t *d = rx_data;
     size_t n = rx_len;
-    if (d == NULL) {
-        return;
+    if (d != NULL) {
+        rx_data = NULL;
+        rx_len = 0;
+        conic_on_layer_order_changed(&conic_zmk_core);
+        conic_rx_from(&conic_zmk_core, CONIC_LINK_USB, d, n);
+        k_sem_give(&rx_done);
     }
-    rx_data = NULL;
-    rx_len = 0;
-    /* ZMK Studio can reorder layers without an event; refresh the copy before each request batch. */
+#if IS_ENABLED(CONFIG_CONIC_LINK_BLE)
     conic_on_layer_order_changed(&conic_zmk_core);
-    conic_rx(&conic_zmk_core, d, n);
-    k_sem_give(&rx_done);
+    conic_link_ble_drain_rx();
+#endif
 }
 
 /* ---------------------------------------------------------------- tick */
@@ -239,6 +242,8 @@ static void second_work_cb(struct k_work *work) {
             conic_zmk_pointing_release_keys();
         } else {
             conic_zmk_send_left_sleep();
+            /* the stick's center is taken again from its first values after (re)connecting */
+            conic_stick_recenter_arm(c, k_uptime_get_32());
         }
         conic_status_poll(c);
     } else if (c->telem_mask) {
@@ -282,6 +287,24 @@ static void hal_tx(void *ctx, const uint8_t *data, size_t len) {
     ARG_UNUSED(len);
 #endif
 }
+
+#if IS_ENABLED(CONFIG_CONIC_LINK_BLE)
+/* replies go back on the link the request came from, events to the app that sent HELLO last */
+static void hal_tx_link(void *ctx, uint8_t link, const uint8_t *data, size_t len) {
+    switch (link) {
+    case CONIC_LINK_USB:
+        hal_tx(ctx, data, len);
+        break;
+#if IS_ENABLED(CONFIG_CONIC_LINK_BLE)
+    case CONIC_LINK_BLE:
+        conic_link_ble_send_frame(data, len);
+        break;
+#endif
+    default:
+        break;
+    }
+}
+#endif
 
 static uint32_t hal_now(void *ctx) {
     ARG_UNUSED(ctx);
@@ -431,6 +454,9 @@ static void hal_setup(void) {
     hal.caps = CONIC_CAP_TRACKBALL | CONIC_CAP_TRACKPAD | CONIC_CAP_STICK | CONIC_CAP_ENCODERS |
                (IS_ENABLED(CONFIG_ZMK_SPLIT) ? CONIC_CAP_SPLIT : 0);
     hal.tx = hal_tx;
+#if IS_ENABLED(CONFIG_CONIC_LINK_BLE)
+    hal.tx_link = hal_tx_link; /* also sets HELLO's LINK_BLE capability */
+#endif
     hal.now_ms = hal_now;
     /* storage_read is set after the first load (conic_init would otherwise read every key one
      * by one, scanning the whole NVS each time) */

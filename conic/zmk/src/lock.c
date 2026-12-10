@@ -8,7 +8,8 @@
  *  - parameter security_lock = 0: ZMK Studio is kept unlocked as well (at boot, when the
  *    parameter changes, and whenever something locks it: idle timeout, Studio disconnect,
  *    Conic Link closed)
- *  - Conic Link port closed (DTR fell): conic_link_closed() and zmk_studio_core_lock(), the same
+ *  - a Conic Link closed (USB: DTR fell; Bluetooth: Notify off / disconnected / another app took
+ *    over): conic_link_closed_on(link) and zmk_studio_core_lock(), the same
  *    direction as Studio's CONFIG_ZMK_STUDIO_LOCK_ON_DISCONNECT (polled once a second: shorter
  *    open/close cycles are missed, HELLO below is the main path)
  *  - lock_close (the core calls it on HELLO) -> zmk_studio_core_lock()
@@ -16,7 +17,7 @@
  *    itself (a DISCARD while locked must not open it); only the boot load and a later lock event
  *    re-open it while the parameter is 0.
  *  - no &studio_unlock anywhere in the keymap: the lock is not used (is_unlocked = true, the
- *    parameter keeps its value, ZMK Studio is left as it is). Checked at boot, after the conic
+ *    parameter keeps its value, ZMK Studio is left as it is, conic_set_lock_unavailable()). Checked at boot, after the conic
  *    keymap/layer commands and on every ZMK Studio lock event (Studio's own keymap edits).
  *
  * Without ZMK Studio locking (right_log, native tests without Studio) is_unlocked stays NULL:
@@ -46,7 +47,7 @@ LOG_MODULE_DECLARE(conic, CONFIG_CONIC_LOG_LEVEL);
 #define CONIC_STUDIO_LOCK (IS_ENABLED(CONFIG_ZMK_STUDIO_LOCKING) && IS_ENABLED(CONFIG_ZMK_STUDIO_RPC))
 
 static atomic_t lock_changed;   /* conic_on_lock_changed() on the system workqueue */
-static atomic_t link_closed;
+static atomic_t link_closed; /* bit per CONIC_LINK_* */
 
 #if CONIC_STUDIO_LOCK
 #include <zmk/studio/core.h>
@@ -192,15 +193,26 @@ void conic_zmk_lock_keymap_changed(void) {
 #endif
 }
 
-void conic_zmk_link_closed(void) {
-    atomic_set(&link_closed, 1);
-    conic_zmk_kick();
+void conic_zmk_link_closed_on(uint8_t link) {
+    if (link < CONIC_LINK_COUNT) {
+        atomic_or(&link_closed, BIT(link));
+        conic_zmk_kick();
+    }
 }
 
+void conic_zmk_link_closed(void) { conic_zmk_link_closed_on(CONIC_LINK_USB); }
+
 void conic_zmk_lock_on_sysq(void) {
-    if (atomic_set(&link_closed, 0)) {
-        conic_link_closed(&conic_zmk_core);
+    atomic_val_t closed = atomic_set(&link_closed, 0);
+    if (closed) {
+        for (uint8_t link = 0; link < CONIC_LINK_COUNT; link++) {
+            if (closed & BIT(link)) {
+                conic_link_closed_on(&conic_zmk_core, link);
+            }
+        }
 #if CONIC_STUDIO_LOCK
+        /* USB port closed or Bluetooth app gone: the lock does not stay open behind it.
+         * conic_link_closed_on() itself does not lock (it only resets that link) */
         zmk_studio_core_lock(); /* raises lock_state_changed -> handled below / next run */
 #endif
     }
@@ -214,6 +226,10 @@ void conic_zmk_lock_on_sysq(void) {
     }
 #endif
     if (atomic_set(&lock_changed, 0)) {
+#if CONIC_STUDIO_LOCK
+        /* STATUS flags bit 7 (EV_STATUS when it changes) */
+        conic_set_lock_unavailable(&conic_zmk_core, !has_unlock_key);
+#endif
         conic_on_lock_changed(&conic_zmk_core);
     }
 }

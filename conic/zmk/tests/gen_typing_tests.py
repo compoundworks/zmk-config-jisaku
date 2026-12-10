@@ -338,6 +338,13 @@ write("conic-lock-no-unlock-key",
              "conic-lock-no-unlock-key", [lk_base], tap(40) + tap(13) + tap(46) + tap(40) + END,
              PHYS_INC + conic_inc, PHYS_NODES + TEST_NODE), CONF_LOCK, tp(O_) + tp(Z) + tp(O_) + tp(O_))
 
+# ------------------------------------------------------------------ the Bluetooth link's queue (no Bluetooth here)
+write("conic-link-ble-queue",
+      keymap("conic Bluetooth link: the send queue takes whole frames or nothing, keeps their order, and is cut "
+             "into ATT MTU - 3 pieces; a piece that could not be sent is sent again (link_ble_queue.c).",
+             "conic-link-ble-queue", [{40: "&conic_test 36"}], tap(40) + END, conic_inc, TEST_NODE),
+      CONF_TEST, tp(O_))
+
 # ------------------------------------------------------------------ a combo with a click key, counted once
 CONF_POINT = CONF_TEST + "CONFIG_ZMK_POINTING=y\n"
 ck = {8: "&mkp MB1", 9: "&kp W", 10: "&kp E", 11: "&kp R", 40: "&conic_test 26", 41: "&conic_test 27"}

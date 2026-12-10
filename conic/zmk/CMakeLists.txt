@@ -50,6 +50,10 @@ if(CONFIG_CONIC)
       ${CONIC_ZMK_DIR}/src/board_defaults.c
       ${CONIC_ZMK_DIR}/gen/board_defaults_data.c
     )
+    if(CONFIG_CONIC_LINK_BLE OR CONFIG_CONIC_TYPING_TEST)
+      target_sources(app PRIVATE ${CONIC_ZMK_DIR}/src/link_ble_queue.c)
+    endif()
+    target_sources_ifdef(CONFIG_CONIC_LINK_BLE app PRIVATE ${CONIC_ZMK_DIR}/src/link_ble.c)
   endif()
 
   # Typing behaviors from the conic tables (NOTES.md "打鍵のふるまい"). Listener order matters:

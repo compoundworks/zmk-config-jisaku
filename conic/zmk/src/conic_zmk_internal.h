@@ -71,6 +71,19 @@ void conic_zmk_lock_param_changed(int32_t value);
 void conic_zmk_lock_keymap_changed(void);
 /* the Conic Link port was closed (DTR fell, link_uart.c, any thread) */
 void conic_zmk_link_closed(void);
+/* lock.c: that Conic Link (CONIC_LINK_USB / CONIC_LINK_BLE) closed; handled on the system workqueue */
+void conic_zmk_link_closed_on(uint8_t link);
+
+/* link_ble_queue.c: Bluetooth link pieces that do not touch Bluetooth (tested natively) */
+struct ring_buf;
+int conic_ble_q_put(struct ring_buf *q, const uint8_t *data, size_t len); /* all or -ENOSPC */
+size_t conic_ble_q_chunk(struct ring_buf *q, uint8_t *out, size_t max);  /* peek, not taken */
+void conic_ble_q_consume(struct ring_buf *q, size_t n);
+size_t conic_ble_chunk_max(uint16_t att_mtu, size_t cap);
+
+/* link_ble.c (CONFIG_CONIC_LINK_BLE) */
+int conic_link_ble_send_frame(const uint8_t *data, size_t len); /* queued; 0 / -ENOTCONN / -ENOSPC */
+void conic_link_ble_drain_rx(void);                             /* system workqueue: bytes -> core */
 
 /* ---- HAL pieces (hal_*.c) ---- */
 void conic_zmk_hal_keymap_fill(conic_hal *hal);

@@ -36,14 +36,17 @@
  *  31  the saved security_lock = 0 (core's param_saved; the current value is not touched)
  *  32  command DISCARD   33  the glue is told "security_lock = 0" (must not open ZMK Studio)
  *  34  command BT_SELECT profile 0   35  command OUTPUT_SELECT 0
+ *  36  O if the Bluetooth link's queue keeps whole frames, their order, and cuts MTU - 3 pieces
  */
 
 #define DT_DRV_COMPAT conic_behavior_test_table
 
+#include <errno.h>
 #include <string.h>
 
 #include <zephyr/device.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/ring_buffer.h>
 
 #include <drivers/behavior.h>
 #include <dt-bindings/zmk/keys.h>
@@ -126,6 +129,61 @@ static void macro(uint16_t index, const uint32_t (*steps)[2], uint8_t n) {
         }
     }
     set(CONIC_TABLE_MACRO, index, d, CONIC_T_MACRO_STEPS_OFF + n * CONIC_T_MACRO_STEPS_STRIDE);
+}
+
+/* ---- the Bluetooth link's queue and pieces (link_ble_queue.c), without Bluetooth ---- */
+
+RING_BUF_DECLARE(test_ble_q, 64);
+
+static bool ble_queue_ok(void) {
+    /* pieces: ATT MTU - 3, never above the buffer, never 0 */
+    if (conic_ble_chunk_max(23, 62) != 20 || conic_ble_chunk_max(65, 62) != 62 ||
+        conic_ble_chunk_max(247, 62) != 62 || conic_ble_chunk_max(3, 62) != 1 ||
+        conic_ble_chunk_max(0, 62) != 1) {
+        LOG_ERR("conic test: ble chunk_max");
+        return false;
+    }
+    uint8_t a[30], b[25], c[20], got[64], piece[20];
+    for (int i = 0; i < 30; i++) {
+        a[i] = (uint8_t)(i + 1);
+    }
+    for (int i = 0; i < 25; i++) {
+        b[i] = (uint8_t)(100 + i);
+    }
+    memset(c, 0xEE, sizeof(c));
+    ring_buf_reset(&test_ble_q);
+    if (conic_ble_q_put(&test_ble_q, a, sizeof(a)) != 30 || conic_ble_q_put(&test_ble_q, b, sizeof(b)) != 25) {
+        LOG_ERR("conic test: ble put");
+        return false;
+    }
+    /* 9 bytes left: a 20-byte frame is refused whole, nothing of it goes in */
+    if (conic_ble_q_put(&test_ble_q, c, sizeof(c)) != -ENOSPC || ring_buf_size_get(&test_ble_q) != 55) {
+        LOG_ERR("conic test: ble overflow");
+        return false;
+    }
+    size_t n = 0;
+    bool failed_once = false;
+    for (;;) {
+        size_t k = conic_ble_q_chunk(&test_ble_q, piece, conic_ble_chunk_max(23, sizeof(piece)));
+        if (k == 0) {
+            break;
+        }
+        if (k > 20) {
+            return false;
+        }
+        if (!failed_once && n == 20) {
+            failed_once = true; /* this piece "could not be sent": peek again, same bytes */
+            continue;
+        }
+        memcpy(got + n, piece, k);
+        n += k;
+        conic_ble_q_consume(&test_ble_q, k);
+    }
+    if (n != 55 || memcmp(got, a, 30) != 0 || memcmp(got + 30, b, 25) != 0 || !failed_once) {
+        LOG_ERR("conic test: ble order (%d bytes)", (int)n);
+        return false;
+    }
+    return conic_ble_q_put(&test_ble_q, c, sizeof(c)) == 20;
 }
 
 /* ---- answers and commands ---- */
@@ -322,6 +380,9 @@ static void scenario(uint32_t n) {
         answer_status(command(CONIC_OP_OUTPUT_SELECT, pl, sizeof(pl)));
         break;
     }
+    case 36:
+        answer(ble_queue_ok() ? O : N);
+        break;
     default:
         LOG_WRN("conic test: no scenario %d", n);
         break;

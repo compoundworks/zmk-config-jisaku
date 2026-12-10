@@ -681,3 +681,63 @@ ZMK の元の並び（hold_tap → combo → tap_dance → keymap）と同じ順
 - **呼び合いの深さ**: 4 段を越えて断った「押す」を覚えておき（8 件まで）、同じ behavior・引数・位置の「離す」が来たら、どの深さでも通さず忘れる（断った押す の離すだけが通る事を無くす）。9 件目からは古い物から忘れ、その離すは前のまま通る（離すだけなので、押したまま残る事は無い）。「離す」が 4 段を越えた所で来た時は前のまま断る。
 - **DTR の見回り**: そのまま（1 秒ごと）。**1 秒より短い開け閉めは見逃す**。HELLO で閉じるので、見逃しても次のアプリは閉じた状態から始まる。
 - **記録用の右手の版（`right_log`）**: 記録用の版はロックなし。普段使いに入れない。Studio とロックを入れて組み立ててみると収まる（`build.sh right_log -S studio-rpc-usb-uart -- -DCONFIG_ZMK_STUDIO=y`: FLASH 399,632 B／692 KB・RAM 135,706 B／256 KB・UF2 799,744 B）が、USB の CDC ACM の口が 3 つ（記録・ZMK Studio・Conic Link）になり、2026-11-30 に「ZMK Studio は USB の口を取り合う」として切った事情を実機で確かめていないので、入れていない。そのため `&studio_unlock` が無い時のログ（上）は、今の組み立てでは実機で見られない（Studio の入った版は記録を出さない）。STATUS に出すには計算部分に印を足す必要がある。
+
+---
+
+# Bluetooth の通信路（2026-12-10）
+
+Conic Link を Bluetooth（GATT）でも運ぶ。計算部分（`6f6e9ff`）が通信路 2 本（`CONIC_LINK_USB` 0・`CONIC_LINK_BLE` 1）に対応したので、ZMK の側に GATT のサービスを足した（`src/link_ble.c`・`src/link_ble_queue.c`）。ZMK を fork せずに足せる（`BT_GATT_SERVICE_DEFINE` は Zephyr の静的なサービスの一覧に入る。組み立てた `zmk.elf` で、`conic_ble_svc` が ZMK Studio の `rpc_interface` と同じ一覧の中にある事を見た）。
+
+## 形（Swift の側と同じ）
+- サービス `A05F0000-E4E1-45ED-9AF1-A5C0B9FBDCCA`。広告には載せない（Mac は、つながっているキーボードの GATT から探す）。
+- 受け口 `A05F0001-…`（アプリ → キーボード）: Write Without Response と Write。`BT_GATT_PERM_WRITE_ENCRYPT`（暗号化した接続だけ）。
+- 送り口 `A05F0002-…`（キーボード → アプリ）: Notify。CCC の読み書きは `READ_ENCRYPT | WRITE_ENCRYPT`。権限の強さは ZMK Studio の GATT と同じ（`AUTHEN` にすると、数字の確かめの無いペアリングの Mac では使えない）。
+- 中身は USB と同じバイトの流れ（COBS + 0x00 の枠を、好きな所で細切れにして運ぶ）。
+- 右手だけ（`CONFIG_CONIC_LINK_BLE` は `CONIC_CENTRAL && CONIC_CORE && ZMK_BLE` の時だけ・既定 y）。左手には無い。
+
+## 流れとスレッド
+- **受け**: Bluetooth の受けのスレッドの `write_rx()` は、書き込みを丸ごと受けのリングバッファ（`CONFIG_CONIC_LINK_BLE_RX_BUF_SIZE`・1024）に入れて conic の main work を起こすだけ。入りきらない時はその書き込みを丸ごと捨て（半分だけ入れると枠が崩れる）、数えて WRN を出す。Write（返事あり）には「資源が足りない」を返す。計算部分はここでは呼ばない。
+- system workqueue の main work が `conic_rx_from(core, CONIC_LINK_BLE, …)` に渡す（USB の分は `conic_rx_from(…, CONIC_LINK_USB, …)` に書き換えた。中身は前と同じ）。
+- **送り**: HAL の `tx_link` が USB（前からの `conic_link_send_frame`）と Bluetooth に分ける。`tx_link` は Bluetooth の通信路がある時だけ入れる（HELLO の caps の `LINK_BLE` はその時だけ立つ）。Bluetooth は、枠を丸ごと送りの待ち行列（`CONFIG_CONIC_LINK_BLE_TX_BUF_SIZE`・2048）に入れるか、入らなければ捨てる（計算部分の送り直しがある・WRN は1秒に1回）。購読している相手が無い時も捨てる。
+- 送りのスレッド `conic_ble_tx`（スタック 1024・優先度 10）が、`bt_gatt_get_mtu(conn) - 3` 以下（今の設定では最大 62 バイト。`CONFIG_BT_L2CAP_TX_MTU` = 65 は ZMK Studio の BLE と同じで、変えていない）に切って、順番どおりに Notify する。切った物は送れるまで待ち行列から外さない（送れなかった物を同じ所から送り直すので順番が崩れない）。
+  - Bluetooth の中で待っている Notify は 2 つまで（HID の報告が送りの置き場を使えるように）。送り終わりの知らせが来なくても 500ms で先へ進む。
+  - `-ENOMEM`／`-ENOBUFS` の時は、このスレッドだけが 10ms 待って同じ物を送り直す（200 回＝約2秒続いたら待ち行列を全部捨てる）。Bluetooth のスレッドや system workqueue は止めない。ほかの失敗は待ち行列を捨てる。
+  - 待ち行列を空にした後に、前に切った物で新しい中身を消さない（世代の番号で見分ける）。
+- 細切れ・待ち行列の所（`link_ble_queue.c`）は Bluetooth に触らないので、native のテスト `conic-link-ble-queue` で確かめる（丸ごと入る／入らない・順番・MTU - 3・送れなかった物をもう一度）。Bluetooth の部分は組み立てが通る事と読んで確かめた事だけ。
+
+## 相手は1つ（購読している相手）
+- 「購読している相手」= 最後に CCC で Notify を入にした接続。ペアリング済みの Mac は CCC が書き込み無しで戻るので、Notify が入っている接続から最初の書き込みが来た時も、その接続を相手にする。
+- 相手以外の接続からの書き込みは断る（Notify が入っていなければ CCC の設定が不適切、の誤りを返す）。Notify も相手にだけ送る（CCC の `cfg_match` と `bt_gatt_notify_cb` の接続の指定）。つなぎ先を切り替えた直後に接続が2つあっても、別の相手へ知らせが流れず、2つのアプリの書き込みが1つの流れに混ざらない。
+- 右手が central の接続（左手との接続）からの書き込み・CCC は断り、送りもしない。
+- 相手が変わる時は、送りの待ち行列を捨てる（前の相手宛ての物を新しい相手に送らない）。
+
+## 閉じる合図とロック
+- 相手が Notify を切にした時・切れた時・別の接続が相手になった時に `conic_link_closed_on(core, CONIC_LINK_BLE)`（system workqueue で）。
+- 計算部分の `conic_link_closed_on` は、その通信路の読みかけの枠・送り直しの覚え・（今の相手なら）知らせの印を消すだけで、ロックは閉じない（`dispatch.c` を読んだ）。USB と同じく、ZMK の側で `zmk_studio_core_lock()` も呼ぶ（`lock.c`）。Bluetooth でつないでロックを外し、アプリが切れた後に、ロックが開いたまま残らない。
+- ロックは通信路によらず1つ。どちらの通信路が閉じても閉じる（USB でつないでいるアプリがあっても、Bluetooth の相手が切れればロックは閉じる）。
+- `security_lock` = 0 なら、閉じた後に前と同じく開け直す。
+
+## 打鍵の遅れ・電池
+- ZMK Studio の BLE と同じく、Notify が入の間は peripheral latency を `CONFIG_CONIC_LINK_BLE_PREF_LATENCY`（10）に下げるよう頼み（`bt_conn_le_param_update`・接続の間隔は `CONFIG_BT_PERIPHERAL_PREF_MIN_INT`／`MAX_INT` のまま）、切になったら `CONFIG_BT_PERIPHERAL_PREF_LATENCY`（30）に戻す。アプリへの返事は速くなるが、つないでいる間は電池が減りやすい（Mac が受け入れるかは Mac 次第）。
+- 送りのスレッドは Bluetooth の送りの置き場を 2 つまでしか使わない（キーマップ全部の読み込みのような大きな送りで、HID の報告が待たされないように）。
+
+## 記録用の版（right_log）
+- Bluetooth の通信路は入れる（既定のまま）。Bluetooth の通信路の記録を実機で見られるのはこの版だけなので。この版にはロックが無いので、暗号化した（ペアリング済みの）接続なら誰でも書き換えられる。「記録用の版はロックなし。普段使いに入れない」はそのまま。
+
+## 大きさ（Mac・`build-b`）
+- right: FLASH 319,556 → 322,252 B（+2,696）・RAM 123,722 → 129,026 B（+5,304: 受け 1024・送り 2048・スレッドのスタック 1024 ほか）。
+- right_log: FLASH 366,168 B・RAM 117,332 B。left・reset・reset_right・left_log は変わらない。
+
+## アプリの側に頼む事
+- 書く前に送り口（`A05F0002`）の Notify を入にする（入っていない接続の書き込みは断る）。
+- 1回の書き込みは受けのバッファ（1024）より小さく（ATT MTU - 3 で切れば必ず小さい）。Write Without Response を続けて送る時も、1つの頼みの返事を待ってから次の頼みを送る（受けのバッファが溢れると、その書き込みは丸ごと捨てられる）。
+
+## 実機で確かめる事（Bluetooth は全部まだ）
+1. Mac が、つながっているキーボードの GATT からサービスを見つける（広告には無い）。キーボードを書き換えた後、ペアリング済みの Mac が古い GATT の覚えのまま見つけられない時は、Bluetooth の接続をし直す（GATT の作り直しの知らせ `CONFIG_BT_GATT_SERVICE_CHANGED` が効くかも見る）。
+2. 暗号化していない接続（ペアリングしていない）では、書き込みと CCC が断られる。
+3. 大きな読み込み（キーマップ全部・KM_GET を全部）が崩れずに届く。
+4. Bluetooth でつないだまま打って、遅れが出ない（大きな読み込みの最中も）。
+5. 電池の減り（アプリを開いている間・閉じた後に latency が戻るか）。
+6. つなぎ先を切り替えた時: 前の Mac へ知らせが流れない・新しい Mac で HELLO から始められる・ロックが閉じる。
+7. USB と Bluetooth を同時につないだ時: 返事はそれぞれの通信路へ、知らせは最後に HELLO を送った方だけへ。片方を閉じるとロックが閉じる。
+8. ロックを外してからアプリを閉じる（Notify 切・切断）→ 次につないだ時 LOCKED。
