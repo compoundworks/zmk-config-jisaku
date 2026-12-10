@@ -545,7 +545,8 @@ def readme_section(model):
             if f["type"] == "list":
                 out.append(f"{f['name']}[u8 個]{{" + ", ".join(f"{x['name']} {x['type']}" for x in f["fields"]) + "}")
             else:
-                out.append(f"{f['name']} {f['type']}")
+                note = f"（{f['note']}）" if f.get("note") else ""
+                out.append(f"{f['name']} {f['type']}{note}")
         return ", ".join(out)
     for c in s["commands"]:
         req = "（知らせ）" if c.get("event") else fields(c.get("req", []))

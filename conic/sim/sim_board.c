@@ -62,16 +62,25 @@ static int beh_info(void *ctx, uint16_t index, conic_behavior_info *out) {
     return 0;
 }
 
+static int index_of(const conic_sim_keymap *k, uint8_t id) {
+    for (int i = 0; i < k->count; i++) {
+        if (k->order[i] == id) return i;
+    }
+    return -1;
+}
+
 static int km_get(void *ctx, uint8_t layer, uint8_t pos, conic_binding *out) {
     conic_sim *s = S(ctx);
-    if (layer >= s->km.count || pos >= CONIC_KEY_COUNT) return -CONIC_ST_OUT_OF_RANGE;
+    if (index_of(&s->km, layer) < 0) return -CONIC_ST_NOT_FOUND;
+    if (pos >= CONIC_KEY_COUNT) return -CONIC_ST_OUT_OF_RANGE;
     *out = s->km.km[layer][pos];
     return 0;
 }
 
 static int km_set(void *ctx, uint8_t layer, uint8_t pos, const conic_binding *b) {
     conic_sim *s = S(ctx);
-    if (layer >= s->km.count || pos >= CONIC_KEY_COUNT) return -CONIC_ST_OUT_OF_RANGE;
+    if (index_of(&s->km, layer) < 0) return -CONIC_ST_NOT_FOUND;
+    if (pos >= CONIC_KEY_COUNT) return -CONIC_ST_OUT_OF_RANGE;
     s->km.km[layer][pos] = *b;
     s->km_dirty = true;
     return 0;
@@ -82,9 +91,10 @@ static int layer_count(void *ctx) { return S(ctx)->km.count; }
 static int layer_info(void *ctx, uint8_t index, conic_layer_info *out) {
     conic_sim *s = S(ctx);
     if (index >= s->km.count) return -CONIC_ST_OUT_OF_RANGE;
-    out->id = s->km.ids[index];
-    out->name = s->km.names[index];
-    out->name_len = s->km.name_len[index];
+    uint8_t id = s->km.order[index];
+    out->id = id;
+    out->name = s->km.names[id];
+    out->name_len = s->km.name_len[id];
     return 0;
 }
 
@@ -92,18 +102,12 @@ static int layer_set_name(void *ctx, uint8_t index, const char *name, size_t len
     conic_sim *s = S(ctx);
     if (index >= s->km.count) return -CONIC_ST_OUT_OF_RANGE;
     if (len >= CONIC_SIM_NAME_MAX) return -CONIC_ST_NO_SPACE;
-    memset(s->km.names[index], 0, CONIC_SIM_NAME_MAX);
-    memcpy(s->km.names[index], name, len);
-    s->km.name_len[index] = (uint8_t)len;
+    uint8_t id = s->km.order[index];
+    memset(s->km.names[id], 0, CONIC_SIM_NAME_MAX);
+    memcpy(s->km.names[id], name, len);
+    s->km.name_len[id] = (uint8_t)len;
     s->km_dirty = true;
     return 0;
-}
-
-static void layer_copy(conic_sim_keymap *k, int dst, int src) {
-    k->ids[dst] = k->ids[src];
-    memcpy(k->names[dst], k->names[src], CONIC_SIM_NAME_MAX);
-    k->name_len[dst] = k->name_len[src];
-    memcpy(k->km[dst], k->km[src], sizeof(k->km[0]));
 }
 
 static int layer_move(void *ctx, uint8_t from, uint8_t to) {
@@ -111,34 +115,26 @@ static int layer_move(void *ctx, uint8_t from, uint8_t to) {
     conic_sim_keymap *k = &s->km;
     if (from >= k->count || to >= k->count) return -CONIC_ST_OUT_OF_RANGE;
     if (from == to) return 0;
-    /* 1枚を一時の置き場（容量の最後）を使わずに回す */
-    static conic_sim_keymap tmp;
-    tmp = *k;
+    uint8_t id = k->order[from];
     int step = from < to ? 1 : -1;
-    for (int i = from; i != to; i += step) layer_copy(k, i, i + step);
-    k->ids[to] = tmp.ids[from];
-    memcpy(k->names[to], tmp.names[from], CONIC_SIM_NAME_MAX);
-    k->name_len[to] = tmp.name_len[from];
-    memcpy(k->km[to], tmp.km[from], sizeof(k->km[0]));
+    for (int i = from; i != to; i += step) k->order[i] = k->order[i + step];
+    k->order[to] = id;
     s->km_dirty = true;
     return 0;
 }
 
+/* ZMK と同じく、使っていない一番小さい id を使い回し、一番上に足す */
 static int layer_add(void *ctx) {
     conic_sim *s = S(ctx);
     conic_sim_keymap *k = &s->km;
     if (k->count >= CONIC_LAYER_CAPACITY) return -CONIC_ST_NO_SPACE;
     uint8_t id = 0;
-    for (bool used = true; used; id++) {
-        used = false;
-        for (int i = 0; i < k->count; i++) used |= k->ids[i] == id;
-        if (!used) break;
-    }
+    while (index_of(k, id) >= 0) id++;
     int i = k->count++;
-    k->ids[i] = id;
-    memset(k->names[i], 0, CONIC_SIM_NAME_MAX);
-    k->name_len[i] = 0;
-    for (int p = 0; p < CONIC_KEY_COUNT; p++) k->km[i][p] = (conic_binding){CONIC_SIM_BEH_TRANS, 0, 0};
+    k->order[i] = id;
+    memset(k->names[id], 0, CONIC_SIM_NAME_MAX);
+    k->name_len[id] = 0;
+    for (int p = 0; p < CONIC_KEY_COUNT; p++) k->km[id][p] = (conic_binding){CONIC_SIM_BEH_TRANS, 0, 0};
     s->km_dirty = true;
     return i;
 }
@@ -147,9 +143,11 @@ static int layer_remove(void *ctx, uint8_t index) {
     conic_sim *s = S(ctx);
     conic_sim_keymap *k = &s->km;
     if (index >= k->count) return -CONIC_ST_OUT_OF_RANGE;
-    for (int i = index; i + 1 < k->count; i++) layer_copy(k, i, i + 1);
+    uint8_t id = k->order[index];
+    if (id == 0) return -CONIC_ST_BUSY;
+    for (int i = index; i + 1 < k->count; i++) k->order[i] = k->order[i + 1];
     k->count--;
-    s->layer_state &= (1u << k->count) - 1;
+    s->layer_state &= ~(1u << id);
     s->layer_state |= 1;
     s->km_dirty = true;
     return 0;
@@ -157,21 +155,22 @@ static int layer_remove(void *ctx, uint8_t index) {
 
 static void km_store(conic_sim *s) {
     static uint8_t buf[CONIC_SIM_SLOT_BYTES];
-    for (int l = 0; l < CONIC_LAYER_CAPACITY; l++) {
-        if (l >= s->km.count) {
-            st_delete(s, CONIC_SIM_KEY_LAYER(l));
+    for (int id = 0; id < CONIC_LAYER_CAPACITY; id++) {
+        if (index_of(&s->km, (uint8_t)id) < 0) {
+            st_delete(s, CONIC_SIM_KEY_LAYER(id));
             continue;
         }
-        for (int p = 0; p < CONIC_KEY_COUNT; p++) conic_write_binding(buf + 10 * p, &s->km.km[l][p]);
-        st_write(s, CONIC_SIM_KEY_LAYER(l), buf, 10 * CONIC_KEY_COUNT);
+        for (int p = 0; p < CONIC_KEY_COUNT; p++) conic_write_binding(buf + 10 * p, &s->km.km[id][p]);
+        st_write(s, CONIC_SIM_KEY_LAYER(id), buf, 10 * CONIC_KEY_COUNT);
     }
     size_t n = 0;
     buf[n++] = s->km.count;
     for (int l = 0; l < s->km.count; l++) {
-        buf[n++] = s->km.ids[l];
-        buf[n++] = s->km.name_len[l];
-        memcpy(buf + n, s->km.names[l], s->km.name_len[l]);
-        n += s->km.name_len[l];
+        uint8_t id = s->km.order[l];
+        buf[n++] = id;
+        buf[n++] = s->km.name_len[id];
+        memcpy(buf + n, s->km.names[id], s->km.name_len[id]);
+        n += s->km.name_len[id];
     }
     st_write(s, CONIC_SIM_KEY_LAYER_META, buf, n);
 }
@@ -180,7 +179,7 @@ static void km_defaults(conic_sim_keymap *k) {
     memset(k, 0, sizeof(*k));
     k->count = conic_sim_default_layer_count;
     for (int l = 0; l < CONIC_LAYER_CAPACITY; l++) {
-        k->ids[l] = (uint8_t)l;
+        k->order[l] = (uint8_t)l;
         for (int p = 0; p < CONIC_KEY_COUNT; p++) k->km[l][p] = conic_sim_default_keymap[l][p];
         if (l < k->count && conic_sim_default_layer_names[l]) {
             size_t n = strlen(conic_sim_default_layer_names[l]);
@@ -191,29 +190,30 @@ static void km_defaults(conic_sim_keymap *k) {
     }
 }
 
-/* 保存から読む。無ければ既定 */
+/* 保存から読む（並び順と名前は META、割り当ては id ごと）。おかしければ既定 */
 static void km_load(conic_sim *s) {
     km_defaults(&s->km);
     conic_sim_slot *meta = slot_find(s, CONIC_SIM_KEY_LAYER_META);
     if (meta && meta->len >= 1 && meta->data[0] >= 1 && meta->data[0] <= CONIC_LAYER_CAPACITY) {
-        conic_sim_keymap k;
+        static conic_sim_keymap k;
         memset(&k, 0, sizeof(k));
-        k.count = meta->data[0];
         size_t n = 1;
         bool ok = true;
-        for (int l = 0; l < k.count && ok; l++) {
+        for (int l = 0; l < meta->data[0] && ok; l++) {
             if (n + 2 > meta->len) { ok = false; break; }
-            k.ids[l] = meta->data[n++];
+            uint8_t id = meta->data[n++];
             uint8_t len = meta->data[n++];
+            if (id >= CONIC_LAYER_CAPACITY || index_of(&k, id) >= 0) { ok = false; break; }
             if (len >= CONIC_SIM_NAME_MAX || n + len > meta->len) { ok = false; break; }
-            memcpy(k.names[l], meta->data + n, len);
-            k.name_len[l] = len;
+            k.order[k.count++] = id;
+            memcpy(k.names[id], meta->data + n, len);
+            k.name_len[id] = len;
             n += len;
-            conic_sim_slot *sl = slot_find(s, CONIC_SIM_KEY_LAYER(l));
+            conic_sim_slot *sl = slot_find(s, CONIC_SIM_KEY_LAYER(id));
             if (!sl || sl->len != 10 * CONIC_KEY_COUNT) { ok = false; break; }
-            for (int p = 0; p < CONIC_KEY_COUNT; p++) k.km[l][p] = conic_read_binding(sl->data + 10 * p);
+            for (int p = 0; p < CONIC_KEY_COUNT; p++) k.km[id][p] = conic_read_binding(sl->data + 10 * p);
         }
-        if (ok) s->km = k;
+        if (ok && index_of(&k, 0) >= 0) s->km = k;
     }
     s->km_saved = s->km;
     s->km_dirty = false;
@@ -252,7 +252,7 @@ static uint32_t layer_state(void *ctx) { return S(ctx)->layer_state | 1u; }
 
 static void layer_on(void *ctx, uint8_t layer) {
     conic_sim *s = S(ctx);
-    if (layer >= s->km.count) return;
+    if (index_of(&s->km, layer) < 0) return;
     s->layer_state |= 1u << layer;
     conic_on_layer_state(&s->core, s->layer_state | 1u);
 }
@@ -437,9 +437,10 @@ void conic_sim_layer(conic_sim *s, uint8_t layer, bool on) {
 conic_binding conic_sim_resolve(const conic_sim *s, uint8_t pos) {
     conic_binding none = {CONIC_SIM_BEH_NONE, 0, 0};
     if (pos >= CONIC_KEY_COUNT) return none;
-    for (int l = s->km.count - 1; l >= 0; l--) {
-        if (l != 0 && !(s->layer_state & (1u << l))) continue;
-        conic_binding b = s->km.km[l][pos];
+    uint8_t ids[CONIC_LAYER_CAPACITY];
+    uint8_t n = conic_layers_top_down(&s->core, s->layer_state | 1u, ids);
+    for (uint8_t i = 0; i < n; i++) {
+        conic_binding b = s->km.km[ids[i]][pos];
         if (b.behavior != CONIC_SIM_BEH_TRANS) return b;
     }
     return none;

@@ -148,6 +148,56 @@ static int check_fields(const conic_core *c, const conic_table_desc *t, const ui
     return CONIC_ST_OK;
 }
 
+/* マクロから別のマクロを呼ぶ: 呼ぶ先の番号を集める（cand_index の中身は cand に置き換えて見る） */
+static uint8_t macro_calls(const conic_core *c, uint16_t m, uint16_t cand_index, const uint8_t *cand, size_t cand_len,
+                           uint8_t out[CONIC_MACRO_MAX_STEPS]) {
+    const uint8_t *e = cand;
+    int len = (int)cand_len;
+    if (m != cand_index) len = conic_table_get(c, CONIC_TABLE_MACRO, m, &e);
+    if (len < CONIC_T_MACRO_STEPS_OFF) return 0;
+    uint8_t steps = e[CONIC_T_MACRO_STEP_COUNT_OFF], n = 0;
+    for (uint8_t k = 0; k < steps && k < CONIC_MACRO_MAX_STEPS; k++) {
+        const uint8_t *st = e + CONIC_T_MACRO_STEPS_OFF + k * CONIC_T_MACRO_STEPS_STRIDE;
+        if (st[CONIC_T_MACRO_STEPS_KIND_OFF] != CONIC_MACRO_STEP_CALL) continue;
+        out[n++] = (uint8_t)conic_get_u32(st + CONIC_T_MACRO_STEPS_BINDING_OFF + 2);
+    }
+    return n;
+}
+
+/* m から呼ぶ段の数（輪があれば -1）。stack は今たどっている途中のマクロ */
+static int macro_depth(const conic_core *c, uint16_t m, uint16_t cand_index, const uint8_t *cand, size_t cand_len,
+                       uint8_t *stack, int sp) {
+    for (int i = 0; i < sp; i++) {
+        if (stack[i] == m) return -1;
+    }
+    if (sp > CONIC_MACRO_CALL_DEPTH) return sp; /* もう深すぎる（それ以上は見ない） */
+    uint8_t calls[CONIC_MACRO_MAX_STEPS];
+    uint8_t n = macro_calls(c, m, cand_index, cand, cand_len, calls);
+    stack[sp] = (uint8_t)m;
+    int best = 0;
+    for (uint8_t k = 0; k < n; k++) {
+        int d = macro_depth(c, calls[k], cand_index, cand, cand_len, stack, sp + 1);
+        if (d < 0) return -1;
+        if (d + 1 > best) best = d + 1;
+    }
+    return best;
+}
+
+static int check_macro_graph(const conic_core *c, uint16_t index, const uint8_t *data, size_t len) {
+    uint8_t calls[CONIC_MACRO_MAX_STEPS];
+    uint8_t n = macro_calls(c, index, index, data, len, calls);
+    for (uint8_t k = 0; k < n; k++) {
+        if (calls[k] >= CONIC_TABLE_MACRO_COUNT) return CONIC_ST_OUT_OF_RANGE;
+    }
+    /* 書き込んだ後の形で、どのマクロから始めても輪が無く、呼ぶ段が CONIC_MACRO_CALL_DEPTH 以下 */
+    for (uint16_t m = 0; m < CONIC_TABLE_MACRO_COUNT; m++) {
+        uint8_t stack[CONIC_MACRO_CALL_DEPTH + 2];
+        int d = macro_depth(c, m, index, data, len, stack, 0);
+        if (d < 0 || d > CONIC_MACRO_CALL_DEPTH) return CONIC_ST_BAD_ARGS;
+    }
+    return CONIC_ST_OK;
+}
+
 int conic_table_validate(const conic_core *c, uint8_t table, uint16_t index, const uint8_t *data, size_t len) {
     const conic_table_desc *t = conic_table_find(table);
     if (!t) return CONIC_ST_NOT_FOUND;
@@ -171,6 +221,10 @@ int conic_table_validate(const conic_core *c, uint8_t table, uint16_t index, con
     if (table == CONIC_TABLE_MOD_MORPH) {
         if ((data[CONIC_T_MOD_MORPH_FLAGS_OFF] & CONIC_T_MOD_MORPH_FLAGS_ENABLED) && data[CONIC_T_MOD_MORPH_MODS_OFF] == 0)
             return CONIC_ST_BAD_ARGS;
+    }
+    if (table == CONIC_TABLE_MACRO) {
+        st = check_macro_graph(c, index, data, len);
+        if (st) return st;
     }
     return CONIC_ST_OK;
 }
@@ -249,10 +303,11 @@ bool conic_stick_key_binding(const conic_core *c, uint8_t layer, uint8_t dir, co
 bool conic_encoder_binding(const conic_core *c, uint8_t enc, uint32_t layer_state, int8_t direction,
                            conic_binding *out) {
     if (enc >= CONIC_ENCODERS) return false;
-    for (int layer = CONIC_LAYER_CAPACITY - 1; layer >= 0; layer--) {
-        if (layer != 0 && !(layer_state & (1u << layer))) continue;
+    uint8_t ids[CONIC_LAYER_CAPACITY];
+    uint8_t n = conic_layers_top_down(c, layer_state, ids);
+    for (uint8_t i = 0; i < n; i++) {
         const uint8_t *e;
-        if (conic_table_get(c, CONIC_TABLE_ENCODER_LAYER, (uint16_t)(enc * CONIC_LAYER_CAPACITY + layer), &e) < 0)
+        if (conic_table_get(c, CONIC_TABLE_ENCODER_LAYER, (uint16_t)(enc * CONIC_LAYER_CAPACITY + ids[i]), &e) < 0)
             return false;
         conic_binding b = conic_read_binding(e + (direction >= 0 ? CONIC_T_ENCODER_LAYER_CW_OFF : CONIC_T_ENCODER_LAYER_CCW_OFF));
         if (b.behavior != CONIC_BEHAVIOR_NONE) {
@@ -261,6 +316,72 @@ bool conic_encoder_binding(const conic_core *c, uint8_t enc, uint32_t layer_stat
         }
     }
     return false;
+}
+
+/* ---------------------------------------------------------------- レイヤーの並び */
+
+void conic_on_layer_order_changed(conic_core *c) {
+    uint8_t n = 0;
+    if (c->hal && c->hal->layer_count && c->hal->layer_info) {
+        int total = c->hal->layer_count(c->hal->ctx);
+        if (total > CONIC_LAYER_CAPACITY) total = CONIC_LAYER_CAPACITY;
+        for (int i = 0; i < total; i++) {
+            conic_layer_info li;
+            memset(&li, 0, sizeof(li));
+            if (c->hal->layer_info(c->hal->ctx, (uint8_t)i, &li) < 0 || li.id >= CONIC_LAYER_CAPACITY) continue;
+            bool dup = false;
+            for (uint8_t k = 0; k < n; k++) dup |= c->layer_order[k] == li.id;
+            if (!dup) c->layer_order[n++] = li.id;
+        }
+    } else {
+        for (uint8_t i = 0; i < CONIC_LAYER_CAPACITY; i++) c->layer_order[n++] = i;
+    }
+    c->layer_order_count = n;
+}
+
+int conic_layer_index_of(const conic_core *c, uint8_t id) {
+    for (uint8_t i = 0; i < c->layer_order_count; i++) {
+        if (c->layer_order[i] == id) return i;
+    }
+    return -1;
+}
+
+bool conic_layer_exists(const conic_core *c, uint8_t id) { return conic_layer_index_of(c, id) >= 0; }
+
+uint8_t conic_layers_top_down(const conic_core *c, uint32_t ls, uint8_t out[CONIC_LAYER_CAPACITY]) {
+    int bottom = conic_layer_index_of(c, 0);
+    if (bottom < 0) bottom = 0;
+    uint8_t n = 0;
+    for (int i = c->layer_order_count - 1; i >= bottom; i--) {
+        uint8_t id = c->layer_order[i];
+        if (id == 0 || (ls & (1u << id))) out[n++] = id;
+    }
+    return n;
+}
+
+/* KM_LAYER_REMOVE の後始末: 消したレイヤーの id に付いた表7〜9を空にし、コンボの効くレイヤーの印から外す。
+ * ZMK は消した id を次の KM_LAYER_ADD で使い回すため、残すと新しいレイヤーに前の設定が付く */
+void conic_tables_layer_removed(conic_core *c, uint8_t id) {
+    if (id >= CONIC_LAYER_CAPACITY) return;
+    for (uint8_t d = 0; d < CONIC_POINTER_DEVICES; d++)
+        conic_table_clear(c, CONIC_TABLE_DEVICE_LAYER, (uint16_t)(d * CONIC_LAYER_CAPACITY + id));
+    conic_table_clear(c, CONIC_TABLE_STICK_KEYS, id);
+    for (uint8_t e = 0; e < CONIC_ENCODERS; e++)
+        conic_table_clear(c, CONIC_TABLE_ENCODER_LAYER, (uint16_t)(e * CONIC_LAYER_CAPACITY + id));
+    for (uint16_t i = 0; i < CONIC_TABLE_COMBO_COUNT; i++) {
+        const uint8_t *e;
+        int len = conic_table_get(c, CONIC_TABLE_COMBO, i, &e);
+        if (len <= 0) continue;
+        uint32_t layers = conic_get_u32(e + CONIC_T_COMBO_LAYERS_OFF);
+        if (!(layers & (1u << id))) continue;
+        uint8_t buf[CONIC_TABLE_COMBO_ENTRY_MAX];
+        memcpy(buf, e, (size_t)len);
+        layers &= ~(1u << id);
+        conic_put_u32(buf + CONIC_T_COMBO_LAYERS_OFF, layers);
+        /* そのレイヤーだけで効くコンボだった: 0 は「全部」なので、切って残す */
+        if (layers == 0) buf[CONIC_T_COMBO_FLAGS_OFF] &= (uint8_t)~CONIC_T_COMBO_FLAGS_ENABLED;
+        conic_table_set(c, CONIC_TABLE_COMBO, i, buf, (size_t)len);
+    }
 }
 
 /* ---------------------------------------------------------------- 始める・保存 */
@@ -280,6 +401,7 @@ void conic_init(conic_core *c, const conic_hal *hal, const conic_board_defaults 
         conic_pointing_reset(c, (uint8_t)d);
     }
     c->telem_interval = 16;
+    conic_on_layer_order_changed(c);
     conic_load(c);
 }
 
@@ -405,6 +527,7 @@ int conic_discard(conic_core *c, uint16_t *restored) {
     }
     if (km_unsaved(c) && c->hal->km_discard) {
         c->hal->km_discard(c->hal->ctx);
+        conic_on_layer_order_changed(c);
         n++;
     }
     if (restored) *restored = n;
@@ -441,6 +564,7 @@ int conic_factory_reset(conic_core *c, uint32_t scope) {
     if (scope & CONIC_FACTORY_SCOPE_KEYMAP) {
         if (!c->hal || !c->hal->km_factory_reset) st = st ? st : CONIC_ST_UNSUPPORTED;
         else if (c->hal->km_factory_reset(c->hal->ctx) < 0) st = CONIC_ST_STORAGE;
+        conic_on_layer_order_changed(c);
     }
     if (scope & CONIC_FACTORY_SCOPE_BLUETOOTH) {
         if (!c->hal || !c->hal->bt_clear) st = st ? st : CONIC_ST_UNSUPPORTED;

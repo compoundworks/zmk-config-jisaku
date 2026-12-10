@@ -247,9 +247,9 @@ TEST(km_get_matches_keymap_and_set_works) {
     CHECK_EQ(s->km.km[2][5].param1, 0x7001D);
     CHECK(s->km_dirty);
     /* 異常 */
-    b[0] = 9; /* 9 枚目は無い */
+    b[0] = 9; /* id 9 のレイヤーは無い */
     b[1] = 0;
-    CHECK_EQ(t_request(s, CONIC_OP_KM_GET, b, 3, NULL), CONIC_ST_OUT_OF_RANGE);
+    CHECK_EQ(t_request(s, CONIC_OP_KM_GET, b, 3, NULL), CONIC_ST_NOT_FOUND);
     b[0] = 0;
     b[2] = 25;
     CHECK_EQ(t_request(s, CONIC_OP_KM_GET, b, 3, NULL), CONIC_ST_BAD_ARGS);
@@ -296,8 +296,13 @@ TEST(layers_info_name_move_add_remove) {
     b[0] = 1;
     b[1] = 3;
     CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_MOVE, b, 2, NULL), CONIC_ST_OK);
-    CHECK_EQ(s->km.km[3][1].param1, l1.param1);
-    CHECK_EQ(s->km.ids[3], 1);
+    CHECK_EQ(s->km.km[1][1].param1, l1.param1); /* 割り当ては id で持つので動かない */
+    CHECK_EQ(s->km.order[3], 1);
+    CHECK_EQ(s->km.order[1], 2);
+    b[0] = 3;
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_INFO, b, 1, &r), CONIC_ST_OK);
+    CHECK_EQ(r.data[2], 3);
+    CHECK_EQ(r.data[3], 1); /* index 3 = id 1 */
     b[1] = 20;
     CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_MOVE, b, 2, NULL), CONIC_ST_OUT_OF_RANGE);
     /* 消す */
@@ -431,4 +436,178 @@ TEST(missing_hal_functions_say_unsupported) {
     t_resp r;
     t_request(s, CONIC_OP_HELLO, NULL, 0, &r);
     CHECK_EQ(conic_get_u32(r.data + 9) & (CONIC_CAP_KEYMAP | CONIC_CAP_LAYER_EDIT), 0);
+}
+
+/* ---------------------------------------------------------------- レイヤーの id と並び順 */
+
+static int t_table_set(conic_sim *s, uint8_t table, uint16_t index, const uint8_t *data, size_t len) {
+    uint8_t b[CONIC_MAX_PAYLOAD];
+    b[0] = table;
+    t_put16(b + 1, index);
+    memcpy(b + 3, data, len);
+    return t_request(s, CONIC_OP_TABLE_SET, b, 3 + len, NULL);
+}
+
+static uint8_t ball_mode(conic_sim *s) {
+    conic_sim_ball(s, 3, 0);
+    return s->last_out[0].mode;
+}
+
+static int layer_move(conic_sim *s, uint8_t from, uint8_t to) {
+    uint8_t b[2] = {from, to};
+    return t_request(s, CONIC_OP_KM_LAYER_MOVE, b, 2, NULL);
+}
+
+static uint8_t status_top(conic_sim *s) {
+    t_resp r;
+    t_request(s, CONIC_OP_STATUS_GET, NULL, 0, &r);
+    return r.data[1];
+}
+
+TEST(layer_reorder_keeps_tables_on_ids_and_changes_winner) {
+    conic_sim *s = t_sim();
+    /* トラックボール × id 2 = キー入力（id 6 は既定でスクロール） */
+    uint8_t dl[CONIC_TABLE_DEVICE_LAYER_ENTRY_MAX] = {CONIC_LAYER_MODE_KEYS, 0, 0};
+    CHECK_EQ(t_table_set(s, CONIC_TABLE_DEVICE_LAYER, 2, dl, sizeof(dl)), CONIC_ST_OK);
+    /* エンコーダー0 × id 2 と id 6 に別の割り当て */
+    uint8_t el[CONIC_TABLE_ENCODER_LAYER_ENTRY_MAX];
+    conic_binding e2 = {CONIC_SIM_BEH_KP, 0x70052, 0}, e6 = {CONIC_SIM_BEH_KP, 0x70051, 0};
+    conic_write_binding(el, &e2);
+    conic_write_binding(el + 10, &e2);
+    CHECK_EQ(t_table_set(s, CONIC_TABLE_ENCODER_LAYER, 2, el, sizeof(el)), CONIC_ST_OK);
+    conic_write_binding(el, &e6);
+    conic_write_binding(el + 10, &e6);
+    CHECK_EQ(t_table_set(s, CONIC_TABLE_ENCODER_LAYER, 6, el, sizeof(el)), CONIC_ST_OK);
+    /* キー 30 に id 2 と id 6 で別の割り当てを KM_SET で書く（layer = id） */
+    int pos = 30;
+    conic_binding k2 = {CONIC_SIM_BEH_KP, 0x7001F, 0}, k6 = {CONIC_SIM_BEH_KP, 0x70020, 0};
+    uint8_t w[13] = {2, (uint8_t)pos, 1};
+    conic_write_binding(w + 3, &k2);
+    CHECK_EQ(t_request(s, CONIC_OP_KM_SET, w, 13, NULL), CONIC_ST_OK);
+    w[0] = 6;
+    conic_write_binding(w + 3, &k6);
+    CHECK_EQ(t_request(s, CONIC_OP_KM_SET, w, 13, NULL), CONIC_ST_OK);
+    CHECK_EQ(s->km.km[6][pos].param1, k6.param1);
+
+    conic_sim_layer(s, 2, true);
+    conic_sim_layer(s, 6, true);
+    CHECK_EQ(status_top(s), 6);
+    CHECK_EQ(ball_mode(s), CONIC_POINTER_MODE_SCROLL);
+    conic_binding out;
+    CHECK(conic_encoder_binding(&s->core, 0, s->layer_state | 1u, 1, &out));
+    CHECK_EQ(out.param1, e6.param1);
+    CHECK_EQ(conic_sim_resolve(s, (uint8_t)pos).param1, k6.param1);
+
+    /* id 2（index 2）を一番上（index 7）へ */
+    CHECK_EQ(layer_move(s, 2, 7), CONIC_ST_OK);
+    CHECK_EQ(s->core.layer_order[7], 2);
+    CHECK_EQ(s->core.layer_order[2], 3);
+    CHECK_EQ(status_top(s), 2);
+    CHECK_EQ(ball_mode(s), CONIC_POINTER_MODE_KEYS);
+    CHECK(conic_encoder_binding(&s->core, 0, s->layer_state | 1u, 1, &out));
+    CHECK_EQ(out.param1, e2.param1);
+    CHECK_EQ(conic_sim_resolve(s, (uint8_t)pos).param1, k2.param1);
+    /* 表の中身は id に付いたまま */
+    const uint8_t *e;
+    conic_table_get(&s->core, CONIC_TABLE_DEVICE_LAYER, 2, &e);
+    CHECK_EQ(e[0], CONIC_LAYER_MODE_KEYS);
+    conic_table_get(&s->core, CONIC_TABLE_DEVICE_LAYER, 6, &e);
+    CHECK_EQ(e[0], CONIC_LAYER_MODE_SCROLL);
+    /* KM_GET は id で読む */
+    uint8_t q[3] = {2, (uint8_t)pos, 1};
+    t_resp r;
+    CHECK_EQ(t_request(s, CONIC_OP_KM_GET, q, 3, &r), CONIC_ST_OK);
+    CHECK_EQ(r.data[0], 2);
+    CHECK_EQ(conic_read_binding(r.data + 3).param1, k2.param1);
+    /* 既定のレイヤー（id 0）より下に並べたレイヤーは見ない（ZMK と同じ） */
+    CHECK_EQ(layer_move(s, 7, 0), CONIC_ST_OK); /* id 2 を一番下へ */
+    CHECK_EQ(s->core.layer_order[0], 2);
+    CHECK_EQ(status_top(s), 6);
+    CHECK_EQ(ball_mode(s), CONIC_POINTER_MODE_SCROLL);
+    /* 捨てると並びも戻る */
+    CHECK_EQ(t_request(s, CONIC_OP_DISCARD, NULL, 0, NULL), CONIC_ST_OK);
+    CHECK_EQ(s->core.layer_order[0], 0);
+    CHECK_EQ(s->core.layer_order[2], 2);
+}
+
+TEST(layer_remove_clears_tables_of_that_id_and_add_reuses_it) {
+    conic_sim *s = t_sim();
+    /* コンボ: 5 = id 6 だけ・6 = id 6 と id 2 */
+    uint8_t cb[CONIC_TABLE_COMBO_ENTRY_MAX];
+    memset(cb, 0, sizeof(cb));
+    memset(cb + CONIC_T_COMBO_KEYS_OFF, 0xFF, 8);
+    conic_binding kb = {CONIC_SIM_BEH_KP, 0x70004, 0};
+    conic_write_binding(cb + CONIC_T_COMBO_BINDING_OFF, &kb);
+    cb[0] = 1;
+    cb[1] = 2;
+    cb[2] = 10;
+    cb[3] = 11;
+    t_put32(cb + CONIC_T_COMBO_LAYERS_OFF, 1u << 6);
+    CHECK_EQ(t_table_set(s, CONIC_TABLE_COMBO, 5, cb, sizeof(cb)), CONIC_ST_OK);
+    t_put32(cb + CONIC_T_COMBO_LAYERS_OFF, (1u << 6) | (1u << 2));
+    CHECK_EQ(t_table_set(s, CONIC_TABLE_COMBO, 6, cb, sizeof(cb)), CONIC_ST_OK);
+    /* スティックのキー入力 × id 6 */
+    uint8_t sk[CONIC_TABLE_STICK_KEYS_ENTRY_MAX];
+    memset(sk, 0xFF, sizeof(sk));
+    conic_write_binding(sk, &kb);
+    CHECK_EQ(t_table_set(s, CONIC_TABLE_STICK_KEYS, 6, sk, sizeof(sk)), CONIC_ST_OK);
+    conic_binding out;
+    CHECK(conic_stick_key_binding(&s->core, 6, 0, &out));
+
+    /* id 6（index 6）を消す */
+    uint8_t b[1] = {6};
+    conic_sim_layer(s, 6, true);
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_REMOVE, b, 1, NULL), CONIC_ST_OK);
+    CHECK_EQ(s->km.count, 7);
+    CHECK(!conic_layer_exists(&s->core, 6));
+    CHECK(!(s->layer_state & (1u << 6)));
+    const uint8_t *e;
+    conic_table_get(&s->core, CONIC_TABLE_DEVICE_LAYER, 6, &e);
+    CHECK_EQ(e[0], CONIC_LAYER_MODE_INHERIT);
+    conic_table_get(&s->core, CONIC_TABLE_DEVICE_LAYER, 2 * CONIC_LAYER_CAPACITY + 6, &e);
+    CHECK_EQ(e[0], CONIC_LAYER_MODE_INHERIT);
+    CHECK(!conic_stick_key_binding(&s->core, 6, 0, &out));
+    conic_table_get(&s->core, CONIC_TABLE_COMBO, 5, &e);
+    CHECK_EQ(conic_get_u32(e + CONIC_T_COMBO_LAYERS_OFF), 0);
+    CHECK_EQ(e[0] & CONIC_T_COMBO_FLAGS_ENABLED, 0); /* そのレイヤーだけのコンボは切 */
+    conic_table_get(&s->core, CONIC_TABLE_COMBO, 6, &e);
+    CHECK_EQ(conic_get_u32(e + CONIC_T_COMBO_LAYERS_OFF), 1u << 2);
+    CHECK_EQ(e[0] & CONIC_T_COMBO_FLAGS_ENABLED, 1);
+    /* 消した id は読めない */
+    uint8_t q[3] = {6, 0, 1};
+    CHECK_EQ(t_request(s, CONIC_OP_KM_GET, q, 3, NULL), CONIC_ST_NOT_FOUND);
+    /* 足すと id 6 が使い回され、前の設定は付いていない */
+    t_resp r;
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_ADD, NULL, 0, &r), CONIC_ST_OK);
+    CHECK_EQ(r.len, 2);
+    CHECK_EQ(r.data[0], 7);
+    CHECK_EQ(r.data[1], 6);
+    conic_sim_layer(s, 6, true);
+    CHECK_EQ(ball_mode(s), CONIC_POINTER_MODE_CURSOR);
+    /* 既定のレイヤー（id 0）は消せない */
+    b[0] = 0;
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_REMOVE, b, 1, NULL), CONIC_ST_BUSY);
+    /* 捨てると表も戻る */
+    CHECK_EQ(t_request(s, CONIC_OP_DISCARD, NULL, 0, NULL), CONIC_ST_OK);
+    conic_table_get(&s->core, CONIC_TABLE_DEVICE_LAYER, 6, &e);
+    CHECK_EQ(e[0], CONIC_LAYER_MODE_SCROLL);
+}
+
+TEST(layer_remove_turns_off_automouse_pointing_at_it) {
+    conic_sim *s = t_sim();
+    CHECK_EQ(t_param_get(s, CONIC_PID_TRACKBALL_AM_LAYER), 7);
+    CHECK_EQ(t_param_get(s, CONIC_PID_TRACKBALL_AM_ENABLED), 1);
+    conic_sim_ball(s, 20, 0);
+    CHECK(s->layer_state & (1u << 7));
+    uint8_t b[1] = {7};
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_REMOVE, b, 1, NULL), CONIC_ST_OK);
+    CHECK(!conic_automouse_active(&s->core, 0));
+    CHECK_EQ(t_param_get(s, CONIC_PID_TRACKBALL_AM_ENABLED), 0);
+    CHECK(conic_has_unsaved(&s->core));
+    /* 入にし直しても、無いレイヤーには入らない */
+    CHECK_EQ(t_param_set(s, CONIC_PID_TRACKBALL_AM_ENABLED, 1), CONIC_ST_OK);
+    conic_sim_advance(s, 1000);
+    conic_sim_ball(s, 20, 0);
+    CHECK(!conic_automouse_active(&s->core, 0));
+    CHECK(!(s->layer_state & (1u << 7)));
 }

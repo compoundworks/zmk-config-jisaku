@@ -16,6 +16,7 @@
     "ENCODERS": 2,
     "BEHAVIOR_NONE": 65535,
     "MACRO_MAX_STEPS": 20,
+    "MACRO_CALL_DEPTH": 2,
     "COMBO_MAX_KEYS": 8,
     "BT_PROFILES": 5
   },
@@ -82,7 +83,8 @@
       {"value": 0, "name": "TAP", "label": "押して離す"},
       {"value": 1, "name": "PRESS", "label": "押す"},
       {"value": 2, "name": "RELEASE", "label": "離す"},
-      {"value": 3, "name": "WAIT", "label": "待つ（param1 = ms）"}
+      {"value": 3, "name": "WAIT", "label": "待つ（param1 = ms）"},
+      {"value": 4, "name": "CALL", "label": "別のマクロを呼ぶ（param1 = マクロの番号・behavior は使わない。呼ぶ段は MACRO_CALL_DEPTH まで・輪は拒む）"}
     ],
     "reboot_target": [
       {"value": 0, "name": "RIGHT", "label": "右手"},
@@ -142,8 +144,8 @@
      "req": [],
      "resp": [
        {"name": "flags", "type": "u8", "bits": {"UNSAVED": 0, "USB": 1, "BLE": 2, "LEFT": 3, "SIMULATOR": 4}},
-       {"name": "top_layer", "type": "u8"},
-       {"name": "layer_state", "type": "u32"},
+       {"name": "top_layer", "type": "u8", "note": "並び順で一番上の効いているレイヤーの id"},
+       {"name": "layer_state", "type": "u32", "note": "ビットの位置 = レイヤーの id"},
        {"name": "output", "type": "u8"},
        {"name": "bt_profile", "type": "u8"},
        {"name": "battery_right", "type": "u8"},
@@ -199,24 +201,24 @@
          {"name": "id", "type": "u16"}, {"name": "param_count", "type": "u8"}, {"name": "name", "type": "str8"}]}
      ]},
     {"op": 49, "name": "KM_GET", "group": "keymap", "label": "割り当てを読む（最大 24 個）",
-     "req": [{"name": "layer", "type": "u8"}, {"name": "start", "type": "u8"}, {"name": "count", "type": "u8"}],
+     "req": [{"name": "layer", "type": "u8", "note": "レイヤーの id（無い id は NOT_FOUND）"}, {"name": "start", "type": "u8"}, {"name": "count", "type": "u8"}],
      "resp": [{"name": "layer", "type": "u8"}, {"name": "start", "type": "u8"},
               {"name": "bindings", "type": "list", "count": "u8", "fields": [{"name": "binding", "type": "binding"}]}]},
     {"op": 50, "name": "KM_SET", "group": "keymap", "label": "割り当てを書く（すぐ効く・最大 24 個）",
-     "req": [{"name": "layer", "type": "u8"}, {"name": "start", "type": "u8"},
+     "req": [{"name": "layer", "type": "u8", "note": "レイヤーの id（無い id は NOT_FOUND）"}, {"name": "start", "type": "u8"},
              {"name": "bindings", "type": "list", "count": "u8", "fields": [{"name": "binding", "type": "binding"}]}],
      "resp": []},
-    {"op": 51, "name": "KM_LAYER_INFO", "group": "keymap", "label": "レイヤー1枚の情報",
-     "req": [{"name": "index", "type": "u8"}],
+    {"op": 51, "name": "KM_LAYER_INFO", "group": "keymap", "label": "レイヤー1枚の情報（並び順の index → id と名前）",
+     "req": [{"name": "index", "type": "u8", "note": "並び順（0 = 一番下・上のレイヤーが勝つ）"}],
      "resp": [{"name": "count", "type": "u8"}, {"name": "capacity", "type": "u8"}, {"name": "index", "type": "u8"},
               {"name": "id", "type": "u8"}, {"name": "name", "type": "str8"}]},
     {"op": 52, "name": "KM_LAYER_SET_NAME", "group": "keymap", "label": "レイヤーの名前",
      "req": [{"name": "index", "type": "u8"}, {"name": "name", "type": "str8"}], "resp": []},
-    {"op": 53, "name": "KM_LAYER_MOVE", "group": "keymap", "label": "レイヤーの並びを変える",
+    {"op": 53, "name": "KM_LAYER_MOVE", "group": "keymap", "label": "レイヤーの並びを変える（index。id と表の中身は変わらない）",
      "req": [{"name": "from", "type": "u8"}, {"name": "to", "type": "u8"}], "resp": []},
-    {"op": 54, "name": "KM_LAYER_ADD", "group": "keymap", "label": "レイヤーを足す",
-     "req": [], "resp": [{"name": "index", "type": "u8"}]},
-    {"op": 55, "name": "KM_LAYER_REMOVE", "group": "keymap", "label": "レイヤーを消す",
+    {"op": 54, "name": "KM_LAYER_ADD", "group": "keymap", "label": "レイヤーを足す（一番上に足す）",
+     "req": [], "resp": [{"name": "index", "type": "u8"}, {"name": "id", "type": "u8", "note": "ZMK は消した id を使い回す"}]},
+    {"op": 55, "name": "KM_LAYER_REMOVE", "group": "keymap", "label": "レイヤーを消す（index。id 0 は消せない。その id の表7〜9は空に、コンボの印から外し、オートマウスレイヤーが向いていれば切にする）",
      "req": [{"name": "index", "type": "u8"}], "resp": []},
 
     {"op": 64, "name": "TABLE_INFO", "group": "table", "label": "表の一覧",
@@ -251,8 +253,8 @@
      ]},
     {"op": 90, "name": "EV_KEY", "group": "telemetry", "event": true, "label": "キーの押し離し",
      "resp": [{"name": "t_ms", "type": "u32"}, {"name": "position", "type": "u8"}, {"name": "pressed", "type": "u8"}, {"name": "key_class", "type": "u8", "enum": "key_class"}]},
-    {"op": 91, "name": "EV_STICK", "group": "telemetry", "event": true, "label": "スティックの生の値と正規化した値",
-     "resp": [{"name": "t_ms", "type": "u32"}, {"name": "raw_x", "type": "i16"}, {"name": "raw_y", "type": "i16"},
+    {"op": 91, "name": "EV_STICK", "group": "telemetry", "event": true, "label": "スティックの真ん中からのずれと正規化した値",
+     "resp": [{"name": "t_ms", "type": "u32"}, {"name": "raw_x", "type": "i16", "note": "左手のドライバーが送る真ん中からのずれ（mV）"}, {"name": "raw_y", "type": "i16", "note": "真ん中からのずれ（mV）"},
               {"name": "norm_x", "type": "i16"}, {"name": "norm_y", "type": "i16"}]},
     {"op": 92, "name": "EV_ENCODER", "group": "telemetry", "event": true, "label": "エンコーダー（生のカチと出した回数）",
      "resp": [{"name": "t_ms", "type": "u32"}, {"name": "encoder", "type": "u8"}, {"name": "raw_steps", "type": "i8"}, {"name": "direction", "type": "i8"}, {"name": "count", "type": "u8"}]},
@@ -308,7 +310,7 @@
     ],
     "automouse": [
       {"item": 48, "name": "am_enabled", "type": "bool", "default": 0, "label": "オートマウスレイヤー 入／切"},
-      {"item": 49, "name": "am_layer", "type": "int", "min": 0, "max": 11, "default": 7, "label": "入るレイヤー"},
+      {"item": 49, "name": "am_layer", "type": "int", "min": 0, "max": 11, "default": 7, "label": "入るレイヤー（id）"},
       {"item": 50, "name": "am_timeout_ms", "type": "int", "min": 100, "max": 10000, "default": 700, "unit": "ms", "label": "止めてから戻るまで"},
       {"item": 51, "name": "am_prior_idle_ms", "type": "int", "min": 0, "max": 2000, "default": 0, "unit": "ms", "label": "打った直後は入らない"},
       {"item": 52, "name": "am_threshold", "type": "int", "min": 0, "max": 1000, "default": 0, "unit": "count", "label": "動かす量のしきい値"},
@@ -349,8 +351,8 @@
     {"id": 18, "name": "stick", "label": "スティック", "device": "right", "templates": ["pointer"],
      "defaults": {"invert_x": 1, "invert_y": 1, "mode": 1},
      "params": [
-      {"item": 64, "name": "center_x_mv", "type": "int", "min": -800, "max": 800, "default": 0, "unit": "mV", "label": "真ん中のずれ（横）"},
-      {"item": 65, "name": "center_y_mv", "type": "int", "min": -800, "max": 800, "default": 0, "unit": "mV", "label": "真ん中のずれ（縦）"},
+      {"item": 64, "name": "center_x_mv", "type": "int", "min": -800, "max": 800, "default": 0, "unit": "mV", "label": "真ん中の補正（横・真ん中からのずれから引く）"},
+      {"item": 65, "name": "center_y_mv", "type": "int", "min": -800, "max": 800, "default": 0, "unit": "mV", "label": "真ん中の補正（縦・真ん中からのずれから引く）"},
       {"item": 66, "name": "range_left_mv", "type": "int", "min": 100, "max": 3300, "default": 1600, "unit": "mV", "label": "範囲（左・カーソルが左へ動く側。invert_x が入なら生の x がプラスの側）"},
       {"item": 67, "name": "range_right_mv", "type": "int", "min": 100, "max": 3300, "default": 1600, "unit": "mV", "label": "範囲（右）"},
       {"item": 68, "name": "range_up_mv", "type": "int", "min": 100, "max": 3300, "default": 1600, "unit": "mV", "label": "範囲（上・カーソルが上へ動く側。invert_y が入なら生の y がプラスの側）"},
@@ -374,14 +376,14 @@
       {"name": "binding", "type": "binding"},
       {"name": "timeout_ms", "type": "u16", "max": 1000, "note": "0 = typing_combo_timeout_ms"},
       {"name": "prior_idle_ms", "type": "u16", "max": 5000},
-      {"name": "layers", "type": "u32", "note": "ビットの並び。0 = 全部"}
+      {"name": "layers", "type": "u32", "note": "効くレイヤー。ビットの位置 = レイヤーの id。0 = 全部"}
     ], "entry_default": {"keys": [255, 255, 255, 255, 255, 255, 255, 255]}},
     {"id": 2, "name": "macro", "label": "マクロ", "count": 32, "fields": [
       {"name": "wait_ms", "type": "u16", "max": 5000, "default": 15},
       {"name": "tap_ms", "type": "u16", "max": 5000, "default": 30},
       {"name": "step_count", "type": "u8", "max": "MACRO_MAX_STEPS"},
       {"name": "steps", "type": "struct", "array": "MACRO_MAX_STEPS", "count_field": "step_count", "fields": [
-        {"name": "kind", "type": "u8", "max": 3, "enum": "macro_step"},
+        {"name": "kind", "type": "u8", "max": 4, "enum": "macro_step"},
         {"name": "binding", "type": "binding"}
       ]}
     ]},
@@ -410,20 +412,21 @@
       {"name": "morphed", "type": "binding"}
     ]},
     {"id": 7, "name": "device_layer", "label": "入力機器×レイヤーの動き", "count": "POINTER_DEVICES*LAYER_CAPACITY",
-     "index_note": "device * LAYER_CAPACITY + layer",
+     "index_note": "device * LAYER_CAPACITY + レイヤーの id",
      "fields": [
       {"name": "mode", "type": "u8", "max": 4, "enum": "layer_mode"},
       {"name": "speed", "type": "u16", "max": 10000, "note": "‰。0 = 普段と同じ"}
     ], "defaults": [
-      {"index": 6, "label": "トラックボール × レイヤー6 = スクロール", "values": {"mode": 2}},
-      {"index": 30, "label": "スティック × レイヤー6 = カーソル", "values": {"mode": 1}}
+      {"index": 6, "label": "トラックボール × レイヤー id 6 = スクロール", "values": {"mode": 2}},
+      {"index": 30, "label": "スティック × レイヤー id 6 = カーソル", "values": {"mode": 1}}
     ]},
     {"id": 8, "name": "stick_keys", "label": "スティックのキー入力", "count": "LAYER_CAPACITY",
+     "index_note": "レイヤーの id",
      "fields": [
       {"name": "dirs", "type": "binding", "array": 8, "note": "上・右上・右・右下・下・左下・左・左上"}
     ]},
     {"id": 9, "name": "encoder_layer", "label": "エンコーダー×レイヤー", "count": "ENCODERS*LAYER_CAPACITY",
-     "index_note": "encoder * LAYER_CAPACITY + layer",
+     "index_note": "encoder * LAYER_CAPACITY + レイヤーの id",
      "fields": [
       {"name": "cw", "type": "binding", "note": "右回し。空 = 下のレイヤーと同じ"},
       {"name": "ccw", "type": "binding", "note": "左回し"}

@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #define CONIC_PROTOCOL_VERSION 1
-#define CONIC_SCHEMA_HASH 0x7E573B88u
+#define CONIC_SCHEMA_HASH 0x3CAA404Fu
 #define CONIC_MAX_PAYLOAD 256
 #define CONIC_KEY_COUNT 62
 #define CONIC_LAYER_CAPACITY 12
@@ -13,6 +13,7 @@
 #define CONIC_ENCODERS 2
 #define CONIC_BEHAVIOR_NONE 65535
 #define CONIC_MACRO_MAX_STEPS 20
+#define CONIC_MACRO_CALL_DEPTH 2
 #define CONIC_COMBO_MAX_KEYS 8
 #define CONIC_BT_PROFILES 5
 
@@ -115,6 +116,7 @@
 #define CONIC_MACRO_STEP_PRESS 1
 #define CONIC_MACRO_STEP_RELEASE 2
 #define CONIC_MACRO_STEP_WAIT 3
+#define CONIC_MACRO_STEP_CALL 4
 
 /* reboot_target */
 #define CONIC_REBOOT_TARGET_RIGHT 0
@@ -736,7 +738,7 @@ static const conic_field_desc conic_field_descs[CONIC_FIELD_DESC_COUNT] = {
     {2, 3, -1, 1, 2, -1, 0LL, 5000LL}, /* tap_ms */
     {4, 1, -1, 1, 1, -1, 0LL, 20LL}, /* step_count */
     {5, 8, -1, 20, 11, 2, 0LL, 0LL}, /* steps */
-    {0, 1, 3, 1, 1, -1, 0LL, 3LL}, /* kind */
+    {0, 1, 3, 1, 1, -1, 0LL, 4LL}, /* kind */
     {1, 7, 3, 1, 10, -1, 0LL, 0LL}, /* binding */
     {0, 1, -1, 1, 1, -1, 0LL, 3LL}, /* flavor */
     {1, 3, -1, 1, 2, -1, 50LL, 2000LL}, /* tapping_term_ms */

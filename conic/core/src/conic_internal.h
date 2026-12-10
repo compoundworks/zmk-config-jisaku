@@ -39,6 +39,9 @@ void conic_automouse_motion(conic_core *c, uint8_t dev, uint32_t magnitude, uint
 void conic_automouse_key(conic_core *c, uint8_t key_class, bool pressed, uint32_t t);
 void conic_automouse_tick(conic_core *c, uint32_t t);
 void conic_automouse_layer_state(conic_core *c, uint32_t layer_state);
+/* KM_LAYER_REMOVE の前に呼ぶ（消すレイヤーの id） */
+void conic_automouse_layer_removed(conic_core *c, uint8_t id);
+void conic_tables_layer_removed(conic_core *c, uint8_t id);
 
 /* ポインティングの状態をパラメーターが変わった時に整える */
 void conic_pointing_reset(conic_core *c, uint8_t dev);

@@ -16,7 +16,7 @@ ZMK にも Zephyr にも頼らない C11 で書いてあり、同じソースが
 | `core/src/*.c` | 芯の実装（枠・命令・置き場・ポインティング・知らせ・固定小数点） |
 | `core/gen/conic_schema.h` | 作った物（コミットする） |
 | `gen/ts/conic_schema.ts` `codec.ts` | 作った TypeScript（型・番号・範囲・命令の payload と表の1件の符号化と復号） |
-| `gen/ts/sim.ts` | 練習の相手を読み込む小さな TypeScript（手で書いた物・`open/close/send/onBytes`） |
+| `gen/ts/sim.ts` | 練習の相手を読み込む小さな TypeScript（手で書いた物・`open/close/send/onBytes`）。wasm のバイトは外から渡す: `ConicSim.load(bytes \| WebAssembly.Module \| Response)`。ブラウザでは `ConicSim.load(await fetch(wasmUrl))`（サーバーが application/wasm で返さない時は中でバイトにして読み直す）か、`await (await fetch(wasmUrl)).arrayBuffer()` を渡す。中でファイルや URL を読まない |
 | `sim/` | 練習の相手（芯＋偽物のキーボード）。`sim/gen/keymap_default.c` は作った物 |
 | `tests/` | Mac の上の単体テスト（C）と、wasm を Node で読む往復のテスト |
 
@@ -28,6 +28,8 @@ make check   作った物が定義・keymap と合っているかだけ確かめ
 make test    C の単体テスト ＋ wasm の往復のテスト（Node 22）
 make sim     build/conic-sim を作り、見本の台本 sim/scripts/demo.txt を流す
 make wasm    build/conic-core.wasm
+make typecheck TSC=<アプリ>/node_modules/.bin/tsc TS_TYPES=<アプリ>/node_modules/@types
+             gen/ts と往復のテストを、アプリと同じ strict の設定で型の検査をする
 ```
 
 - C のコンパイラ = `cc`（警告は `-Wall -Wextra -Wpedantic -Werror`）。wasm = `/opt/homebrew/opt/llvm/bin/clang --target=wasm32`（`wasm-ld` は `brew install lld`）。
@@ -85,6 +87,11 @@ HAL（`conic_hal`・NULL の関数は「この版には無い機能」と答え�
 - **1回に運ぶ数**: PARAM_GET／SET は最大 32 件、KM_GET／SET は最大 24 個、PARAM_DESC と KM_BEHAVIORS は「start 番目から入るだけ」で、続きは start を進めて頼む。KM_LAYER_INFO は 1 枚ずつ（日本語の名前が長いと 256 バイトに入らないため）。
 - **失敗した時の返事**: payload を付けない。ただし PARAM_SET・PARAM_RESET・SAVE は項目ごとの結果を付け、全体の status は最初の失敗。
 - **空の割り当て** = behavior 0xFFFF。**マクロ**は1件に最大 20 手順（1件 = 5 + 11×手順 ≦ 225 バイト・長さが変わる）。待つ手順は種類 3 で param1 が ms。
+- **マクロから別のマクロを呼ぶ**: 手順の種類 4（CALL）で、param1 = 呼ぶマクロの番号（behavior は使わない・0xFFFF を入れる）。呼ぶ段は 2 段まで（A → B → C はよい。C がさらに呼ぶと拒む）。自分を呼ぶ・輪になる・3 段以上になる書き込みは、書き込んだ後の形で全部のマクロから調べて BAD_ARGS で拒む（後から途中のマクロを書き換えて段が増える場合も拒む）。番号が 32 以上は OUT_OF_RANGE。呼んだマクロは、その中の待つ間・押す間の設定で動く（動かすのは ZMK につなぐ側）。
+- **レイヤーは全部 id で持つ**（ZMK v0.3 と同じ。id は並べ替えても変わらない番号）: KM_GET・KM_SET の layer・表7〜9の位置・コンボの効くレイヤーの印・オートマウスレイヤーの番号・STATUS の top_layer と layer_state・`conic_stick_key_binding`・`conic_encoder_binding`・HAL の `km_get`・`km_set`・`layer_state`・`layer_activate`・`layer_deactivate`。並び順（index）を使うのは KM_LAYER_INFO・SET_NAME・MOVE・ADD・REMOVE と HAL の `layer_info`・`layer_set_name`・`layer_move`・`layer_add`・`layer_remove` だけ。
+- **上のレイヤーが勝つ順**は並び順で決める。芯は並び順の写し（index → id）を持ち、`conic_on_layer_order_changed()` で HAL の `layer_count`・`layer_info` から作り直す（起動・KM_LAYER_MOVE／ADD／REMOVE・DISCARD・FACTORY_RESET の後は芯が自分で呼ぶ。ZMK Studio などで並びが変わった時は ZMK につなぐ人が呼ぶ）。HAL が無い時は id の順。既定のレイヤー（id 0）はいつも効いていて、それより下に並べたレイヤーは見ない（ZMK の `zmk_keymap_highest_layer_active` と同じ）。
+- **KM_LAYER_REMOVE**: id 0（既定のレイヤー）は消せない（BUSY）。消したレイヤーの id に付いた表7（3台分）・表8・表9（2つ分）は空にし、コンボの効くレイヤーの印からその id を外す（外して印が 0 になったコンボは、0 が「全部」になってしまうので「入」を外す）。ZMK は消した id を次の KM_LAYER_ADD で使い回すため、残すと新しいレイヤーに前の設定が付くから。オートマウスレイヤーがそのレイヤーを指していれば、出てから「入／切」を切にする（番号は残る）。どれも保存していない変更になり、DISCARD で全部戻る。無いレイヤーを指すオートマウスレイヤーは入らない。
+- **KM_LAYER_ADD** は一番上に足し、index と id を返す（練習の相手は、使っていない一番小さい id を使う）。
 - **TABLE_CLEAR** は定義の「空の1件」にする（板の既定には戻さない）。板の既定（今のコンボ・マクロ・エンコーダー）へ戻すのは FACTORY_RESET。表の「変わった」は書いた事で決まる（同じ値を書いても変更 1 件と数える）。
 - **定義のハッシュ** = 定義の JSON を「鍵の順に並べ・空白なし・UTF-8」にした物の FNV-1a 32。
 - **パラメーターの印**: bit0 = 左手にも届ける、bit1 = 再起動が要る（今は無し）。
@@ -95,7 +102,7 @@ HAL（`conic_hal`・NULL の関数は「この版には無い機能」と答え�
 - **縦か横だけにする**はスクロールの時だけ効く。AIM と速くするキーはカーソル・スクロール・キー入力の全部に掛かる。
 - **トラックボールのキー入力**: 「スクロールの量」のカウントごとに上下左右のキーを1回押して離す（1回の動きで最大4回）。
 - **慣性スクロール**: 止めてから 50〜150ms の間に、毎秒 15 目盛り以上で動いていたら始まる。10ms ごとに 0.85／0.92／0.96 倍（滑る長さ 0／1／2）。毎秒 4 目盛りを切るか、キーを押すか、また動かすと止まる。
-- **スティック**: 入力は左手のドライバーの「真ん中からのずれ mV」。軸ごとに `(|ずれ| − 範囲×内側の遊び) ÷ (範囲 − 範囲×外側の遊び)` で 0〜1000 にし（今のドライバーと同じ計算）、曲線（指数）を掛ける。範囲の左右上下は「カーソルがそちらへ動く側」。いっぱいに倒すと 50ms ごとに 1600/300 カウント（今と同じ速さ）。時間で割るので読み取りの間が変わっても速さは同じ。
+- **スティック**: 入力は左手のドライバーの「真ん中からのずれ mV」（EV_STICK の raw も同じ）。ドライバーが引いている真ん中の値（devicetree の定数）は知らせない。合わせ直しはずれの上で計算し、真ん中の補正は `stick_center_x_mv`・`stick_center_y_mv`（ずれから引く）で持つ。軸ごとに `(|ずれ| − 範囲×内側の遊び) ÷ (範囲 − 範囲×外側の遊び)` で 0〜1000 にし（今のドライバーと同じ計算）、曲線（指数）を掛ける。範囲の左右上下は「カーソルがそちらへ動く側」。いっぱいに倒すと 50ms ごとに 1600/300 カウント（今と同じ速さ）。時間で割るので読み取りの間が変わっても速さは同じ。
 - **スティックのキー入力**: 倒し具合（縦横の大きい方）がしきい値を越えたら押し、しきい値 −100‰ を下回ったら離す。向きは境目から 8 度越えるまで変えない。
 - **エンコーダー**: ばたつき止め = 前の1カチから ms 以内の逆向きを捨てる。速く回す = 80ms 以内に続いたカチを数え、1 + 続いた数/2 倍（上限は「増える上限」）。逆向きにしたら溜まりを捨てる。
 - **オートマウスレイヤー**（トラックボールとトラックパッドで別々）: しきい値 = 200ms 以内の動きの合計（|dx|+|dy|）がこれを越えたら入る（0 = 少しでも動けば）。「打った直後は入らない」と「文字のキーですぐ戻る」は文字などのキーだけを数える（修飾キー・レイヤーのキー・クリックは数えない）。クリックのキーを押している間は戻らず、押した時と離した時から数え直す。使い道がスクロールの時は入らない（今の ZMK の設定でもレイヤー6の上書きでは temp_layer を通らない）。
@@ -105,44 +112,44 @@ HAL（`conic_hal`・NULL の関数は「この版には無い機能」と答え�
 
 ## テスト
 
-`tests/test_*.c`（62 本）: 枠の往復と壊れた入力・全部の命令の正常と異常・パラメーターの範囲と保存と捨てると出荷時に戻す・表の検査・ポインティング（既定で等倍、レイヤー6で ZMK の scaler と同じ 1/8、回転・反転・加速・余りの持ち越し・縦か横だけ・慣性・なめらかさ）・スティック（今のドライバーとの一致・遊び・曲線・範囲の端・キー入力のばたつき）・エンコーダー・オートマウスレイヤー・知らせの間引き。
-`tests/wasm_roundtrip.test.ts`: wasm を Node で読み、作った TypeScript の符号化で HELLO から表の読み書き・保存の書き出しと読み込み・知らせまで往復する。
+`tests/test_*.c`（66 本）: 枠の往復と壊れた入力・全部の命令の正常と異常・パラメーターの範囲と保存と捨てると出荷時に戻す・表の検査・ポインティング（既定で等倍、レイヤー6で ZMK の scaler と同じ 1/8、回転・反転・加速・余りの持ち越し・縦か横だけ・慣性・なめらかさ）・スティック（今のドライバーとの一致・遊び・曲線・範囲の端・キー入力のばたつき）・エンコーダー・オートマウスレイヤー・知らせの間引き・レイヤーの id と並び順（並べ替えても表が id に付いたまま・上のレイヤーが勝つ順が変わる・消すと表が空になり id が使い回される・オートマウスレイヤーが切になる）・マクロから別のマクロを呼ぶ（2段まで・輪を拒む）。
+`tests/wasm_roundtrip.test.ts`: wasm を Node で読み、作った TypeScript の符号化で HELLO から表の読み書き・レイヤーの並べ替え・マクロから別のマクロを呼ぶ・保存の書き出しと読み込み・知らせまで往復する。
 
 <!-- gen.py: ここから下は定義から作る。手で直さない -->
 
-定義のハッシュ `0x7E573B88`・決まりの版 1・命令 34・パラメーター 126・表 9
+定義のハッシュ `0x3CAA404F`・決まりの版 1・命令 34・パラメーター 126・表 9
 
 ### 命令
 
 | 番号 | 名前 | 意味 | 頼み | 返事 |
 |---|---|---|---|---|
 | 0x01 | HELLO | あいさつ | なし | protocol_version u16, schema_hash u32, fw_major u8, fw_minor u8, fw_patch u8, capabilities u32, param_count u16, table_count u8, key_count u8, layer_capacity u8, behavior_count u16, max_payload u16 |
-| 0x02 | STATUS_GET | 状態 | なし | flags u8, top_layer u8, layer_state u32, output u8, bt_profile u8, battery_right u8, battery_left u8, unsaved_count u16, uptime_ms u32 |
+| 0x02 | STATUS_GET | 状態 | なし | flags u8, top_layer u8（並び順で一番上の効いているレイヤーの id）, layer_state u32（ビットの位置 = レイヤーの id）, output u8, bt_profile u8, battery_right u8, battery_left u8, unsaved_count u16, uptime_ms u32 |
 | 0x10 | PARAM_DESC | パラメーターの記述（start 番目から入るだけ） | start u16 | total u16, items[u8 個]{id u16, type u8, flags u8, min i32, max i32, default i32} |
 | 0x11 | PARAM_GET | パラメーターを読む（番号を並べる・最大 32） | ids[u8 個]{id u16} | items[u8 個]{id u16, status u8, value i32} |
-| 0x12 | PARAM_GET_RANGE | 番号の範囲を読む（入り切らない分は next から） | first u16, last u16 | next u16, items[u8 個]{id u16, value i32} |
+| 0x12 | PARAM_GET_RANGE | 番号の範囲を読む（入り切らない分は next から） | first u16, last u16 | next u16（続きの番号。0xFFFF = 終わり）, items[u8 個]{id u16, value i32} |
 | 0x13 | PARAM_SET | パラメーターを書く（すぐ効く・最大 32） | items[u8 個]{id u16, value i32} | items[u8 個]{id u16, status u8, value i32} |
 | 0x14 | PARAM_RESET | 既定の値に戻す（今の値だけ。0 件 = 全部） | ids[u8 個]{id u16} | count u16 |
 | 0x20 | SAVE | キーボードに保存（変わった物だけ書く） | なし | written u16 |
 | 0x21 | DISCARD | 保存した時の状態へ戻す | なし | restored u16 |
-| 0x22 | FACTORY_RESET | 出荷時に戻す（範囲を選ぶ） | scope u32 | なし |
+| 0x22 | FACTORY_RESET | 出荷時に戻す（範囲を選ぶ） | scope u32（ビットの和） | なし |
 | 0x30 | KM_BEHAVIORS | behavior の一覧（start 番目から入るだけ） | start u16 | total u16, items[u8 個]{id u16, param_count u8, name str8} |
-| 0x31 | KM_GET | 割り当てを読む（最大 24 個） | layer u8, start u8, count u8 | layer u8, start u8, bindings[u8 個]{binding binding} |
-| 0x32 | KM_SET | 割り当てを書く（すぐ効く・最大 24 個） | layer u8, start u8, bindings[u8 個]{binding binding} | なし |
-| 0x33 | KM_LAYER_INFO | レイヤー1枚の情報 | index u8 | count u8, capacity u8, index u8, id u8, name str8 |
+| 0x31 | KM_GET | 割り当てを読む（最大 24 個） | layer u8（レイヤーの id（無い id は NOT_FOUND））, start u8, count u8 | layer u8, start u8, bindings[u8 個]{binding binding} |
+| 0x32 | KM_SET | 割り当てを書く（すぐ効く・最大 24 個） | layer u8（レイヤーの id（無い id は NOT_FOUND））, start u8, bindings[u8 個]{binding binding} | なし |
+| 0x33 | KM_LAYER_INFO | レイヤー1枚の情報（並び順の index → id と名前） | index u8（並び順（0 = 一番下・上のレイヤーが勝つ）） | count u8, capacity u8, index u8, id u8, name str8 |
 | 0x34 | KM_LAYER_SET_NAME | レイヤーの名前 | index u8, name str8 | なし |
-| 0x35 | KM_LAYER_MOVE | レイヤーの並びを変える | from u8, to u8 | なし |
-| 0x36 | KM_LAYER_ADD | レイヤーを足す | なし | index u8 |
-| 0x37 | KM_LAYER_REMOVE | レイヤーを消す | index u8 | なし |
+| 0x35 | KM_LAYER_MOVE | レイヤーの並びを変える（index。id と表の中身は変わらない） | from u8, to u8 | なし |
+| 0x36 | KM_LAYER_ADD | レイヤーを足す（一番上に足す） | なし | index u8, id u8（ZMK は消した id を使い回す） |
+| 0x37 | KM_LAYER_REMOVE | レイヤーを消す（index。id 0 は消せない。その id の表7〜9は空に、コンボの印から外し、オートマウスレイヤーが向いていれば切にする） | index u8 | なし |
 | 0x40 | TABLE_INFO | 表の一覧 | なし | tables[u8 個]{id u8, count u16, entry_min u16, entry_max u16} |
 | 0x41 | TABLE_GET | 表の1件を読む | table u8, index u16 | table u8, index u16, data bytes |
 | 0x42 | TABLE_SET | 表の1件を書く（すぐ効く） | table u8, index u16, data bytes | なし |
 | 0x43 | TABLE_CLEAR | 表の1件を空にする（0xFFFF = 全部） | table u8, index u16 | なし |
-| 0x50 | TELEMETRY_SET | 流す知らせを選ぶ | mask u32, input_interval_ms u16 | mask u32, input_interval_ms u16 |
+| 0x50 | TELEMETRY_SET | 流す知らせを選ぶ | mask u32, input_interval_ms u16（EV_INPUT と EV_STICK の最短の間（0 = 16ms。16 未満は 16）） | mask u32, input_interval_ms u16 |
 | 0x58 | EV_STATUS | 状態の変化（STATUS_GET と同じ形） | （知らせ） | STATUS_GET と同じ |
-| 0x59 | EV_INPUT | 入力機器の生の動きと計算後（間の分を足し合わせる） | （知らせ） | device u8, t_ms u32, samples u8, raw_x i16, raw_y i16, cursor_x i16, cursor_y i16, wheel i16, hwheel i16, mode u8, speed u16 |
+| 0x59 | EV_INPUT | 入力機器の生の動きと計算後（間の分を足し合わせる） | （知らせ） | device u8, t_ms u32, samples u8, raw_x i16, raw_y i16, cursor_x i16, cursor_y i16, wheel i16, hwheel i16, mode u8, speed u16（速さ（カウント/秒）） |
 | 0x5A | EV_KEY | キーの押し離し | （知らせ） | t_ms u32, position u8, pressed u8, key_class u8 |
-| 0x5B | EV_STICK | スティックの生の値と正規化した値 | （知らせ） | t_ms u32, raw_x i16, raw_y i16, norm_x i16, norm_y i16 |
+| 0x5B | EV_STICK | スティックの真ん中からのずれと正規化した値 | （知らせ） | t_ms u32, raw_x i16（左手のドライバーが送る真ん中からのずれ（mV））, raw_y i16（真ん中からのずれ（mV））, norm_x i16, norm_y i16 |
 | 0x5C | EV_ENCODER | エンコーダー（生のカチと出した回数） | （知らせ） | t_ms u32, encoder u8, raw_steps i8, direction i8, count u8 |
 | 0x5D | EV_LOG | 記録 | （知らせ） | t_ms u32, level u8, text bytes |
 | 0x60 | REBOOT | 再起動・書き込み待ち | target u8, mode u8 | なし |
@@ -192,7 +199,7 @@ HAL（`conic_hal`・NULL の関数は「この版には無い機能」と答え�
 | 0x1028 | trackball_boost_speed | 速くするキーの倍率 | 1000 | 8000 | 2000 | permille |
 | 0x1029 | trackball_mode | 普段の使い道 | 0 | 3 | 0 |  |
 | 0x1030 | trackball_am_enabled | オートマウスレイヤー 入／切 | 0 | 1 | 1 |  |
-| 0x1031 | trackball_am_layer | 入るレイヤー | 0 | 11 | 7 |  |
+| 0x1031 | trackball_am_layer | 入るレイヤー（id） | 0 | 11 | 7 |  |
 | 0x1032 | trackball_am_timeout_ms | 止めてから戻るまで | 100 | 10000 | 700 | ms |
 | 0x1033 | trackball_am_prior_idle_ms | 打った直後は入らない | 0 | 2000 | 0 | ms |
 | 0x1034 | trackball_am_threshold | 動かす量のしきい値 | 0 | 1000 | 0 | count |
@@ -226,7 +233,7 @@ HAL（`conic_hal`・NULL の関数は「この版には無い機能」と答え�
 | 0x1128 | trackpad_boost_speed | 速くするキーの倍率 | 1000 | 8000 | 2000 | permille |
 | 0x1129 | trackpad_mode | 普段の使い道 | 0 | 3 | 0 |  |
 | 0x1130 | trackpad_am_enabled | オートマウスレイヤー 入／切 | 0 | 1 | 0 |  |
-| 0x1131 | trackpad_am_layer | 入るレイヤー | 0 | 11 | 7 |  |
+| 0x1131 | trackpad_am_layer | 入るレイヤー（id） | 0 | 11 | 7 |  |
 | 0x1132 | trackpad_am_timeout_ms | 止めてから戻るまで | 100 | 10000 | 700 | ms |
 | 0x1133 | trackpad_am_prior_idle_ms | 打った直後は入らない | 0 | 2000 | 0 | ms |
 | 0x1134 | trackpad_am_threshold | 動かす量のしきい値 | 0 | 1000 | 0 | count |
@@ -261,8 +268,8 @@ HAL（`conic_hal`・NULL の関数は「この版には無い機能」と答え�
 | 0x1227 | stick_aim_speed | AIM の倍率 | 50 | 1000 | 250 | permille |
 | 0x1228 | stick_boost_speed | 速くするキーの倍率 | 1000 | 8000 | 2000 | permille |
 | 0x1229 | stick_mode | 普段の使い道 | 0 | 3 | 1 |  |
-| 0x1240 | stick_center_x_mv | 真ん中のずれ（横） | -800 | 800 | 0 | mV |
-| 0x1241 | stick_center_y_mv | 真ん中のずれ（縦） | -800 | 800 | 0 | mV |
+| 0x1240 | stick_center_x_mv | 真ん中の補正（横・真ん中からのずれから引く） | -800 | 800 | 0 | mV |
+| 0x1241 | stick_center_y_mv | 真ん中の補正（縦・真ん中からのずれから引く） | -800 | 800 | 0 | mV |
 | 0x1242 | stick_range_left_mv | 範囲（左・カーソルが左へ動く側。invert_x が入なら生の x がプラスの側） | 100 | 3300 | 1600 | mV |
 | 0x1243 | stick_range_right_mv | 範囲（右） | 100 | 3300 | 1600 | mV |
 | 0x1244 | stick_range_up_mv | 範囲（上・カーソルが上へ動く側。invert_y が入なら生の y がプラスの側） | 100 | 3300 | 1600 | mV |
@@ -296,8 +303,8 @@ HAL（`conic_hal`・NULL の関数は「この版には無い機能」と答え�
 | 4 | key_timing | キーごとの時間 | 62 | 2 | 0:tapping_term_ms u16 |
 | 5 | tap_dance | 2回押し | 16 | 32 | 0:tap1 binding / 10:tap2 binding / 20:tap3 binding / 30:term_ms u16 |
 | 6 | mod_morph | Shift で別の文字 | 16 | 22 | 0:flags u8 / 1:mods u8 / 2:normal binding / 12:morphed binding |
-| 7 | device_layer | 入力機器×レイヤーの動き | 36（device * LAYER_CAPACITY + layer） | 3 | 0:mode u8 / 1:speed u16 |
-| 8 | stick_keys | スティックのキー入力 | 12 | 80 | 0:dirs binding[8] |
-| 9 | encoder_layer | エンコーダー×レイヤー | 24（encoder * LAYER_CAPACITY + layer） | 20 | 0:cw binding / 10:ccw binding |
+| 7 | device_layer | 入力機器×レイヤーの動き | 36（device * LAYER_CAPACITY + レイヤーの id） | 3 | 0:mode u8 / 1:speed u16 |
+| 8 | stick_keys | スティックのキー入力 | 12（レイヤーの id） | 80 | 0:dirs binding[8] |
+| 9 | encoder_layer | エンコーダー×レイヤー | 24（encoder * LAYER_CAPACITY + レイヤーの id） | 20 | 0:cw binding / 10:ccw binding |
 
 <!-- gen.py: ここまで -->

@@ -4,6 +4,7 @@
 #   make test    C の単体テスト ＋ wasm を Node で読み込む往復のテスト
 #   make sim     build/conic-sim（Mac 用の練習の相手）を作り、見本の台本を流す
 #   make wasm    build/conic-core.wasm
+#   make typecheck  TypeScript の型の検査（TSC と TS_TYPES を渡す）
 
 CC        ?= cc
 WASM_CC   ?= /opt/homebrew/opt/llvm/bin/clang
@@ -24,7 +25,7 @@ WASM_FLAGS := --target=wasm32 -std=c11 $(WARN) -O2 -ffreestanding -nostdlib -fno
               -isystem sim/wasm/include $(INC) \
               -Wl,--no-entry -Wl,--strip-all -Wl,-z,stack-size=131072 -Wl,--initial-memory=2097152
 
-.PHONY: all gen keymap check test test-c test-wasm sim wasm clean
+.PHONY: typecheck all gen keymap check test test-c test-wasm sim wasm clean
 
 all: gen test sim wasm
 
@@ -65,6 +66,15 @@ sim: $(BUILD)/conic-sim
 	./$(BUILD)/conic-sim --script sim/scripts/demo.txt
 
 wasm: $(BUILD)/conic-core.wasm
+
+# TypeScript の型の検査（アプリと同じ strict）。TSC に tsc の場所、TS_TYPES に @types の場所を渡す
+#   make typecheck TSC=<アプリ>/node_modules/.bin/tsc TS_TYPES=<アプリ>/node_modules/@types
+TSC       ?= tsc
+TS_TYPES  ?= node_modules/@types
+typecheck:
+	$(TSC) --noEmit --strict --noUnusedLocals --noUnusedParameters --skipLibCheck --erasableSyntaxOnly \
+	  --verbatimModuleSyntax --target es2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions \
+	  --lib es2022,dom,dom.iterable --typeRoots $(TS_TYPES) --types node gen/ts/*.ts tests/wasm_roundtrip.test.ts
 
 clean:
 	rm -rf build

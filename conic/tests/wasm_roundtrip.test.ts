@@ -145,7 +145,31 @@ const li = c.must('KM_LAYER_INFO', { index: 0 });
 eq(li.name, '基本（大西配列）', 'レイヤーの名前（UTF-8）');
 eq(c.call('KM_LAYER_SET_NAME', { index: 4, name: 'アプリ' }).status, Status.OK, 'レイヤーの名前を書く');
 eq(c.must('KM_LAYER_INFO', { index: 4 }).name, 'アプリ', 'レイヤーの名前を読み戻す');
-eq(c.must('KM_LAYER_ADD').index, 8, 'レイヤーを足す');
+const added = c.must('KM_LAYER_ADD');
+eq([added.index, added.id], [8, 8], 'レイヤーを足す（index と id）');
+
+// ---- レイヤーの id と並び順: 並べ替えても表は id に付いたまま、上のレイヤーが勝つ順は変わる
+const dl6 = c.must('TABLE_GET', { table: TableId.device_layer, index: 6 }).data;
+eq(decodeEntry('device_layer', dl6 as Uint8Array).mode, 2, 'トラックボール × id 6 = スクロール');
+c.sim.layer(2, true);
+c.sim.layer(6, true);
+eq(c.must('STATUS_GET').top_layer, 6, '一番上は id 6');
+eq(c.sim.ball(3, 0).mode, 1, 'id 6 が勝ってスクロール');
+eq(c.call('KM_LAYER_MOVE', { from: 2, to: 8 }).status, Status.OK, 'id 2 を一番上へ');
+eq(c.must('KM_LAYER_INFO', { index: 8 }).id, 2, 'index 8 = id 2');
+eq(c.must('STATUS_GET').top_layer, 2, '一番上は id 2');
+eq(c.sim.ball(3, 0).mode, 2, 'id 2（表7 = キー入力）が勝つ');
+eq(decodeEntry('device_layer', c.must('TABLE_GET', { table: TableId.device_layer, index: 2 }).data as Uint8Array).mode, 3, '表7 は id 2 に付いたまま');
+eq(c.call('KM_LAYER_MOVE', { from: 8, to: 2 }).status, Status.OK, '並びを戻す');
+c.sim.layer(2, false);
+c.sim.layer(6, false);
+
+// ---- マクロから別のマクロを呼ぶ
+const callMacro = { wait_ms: 15, tap_ms: 30, step_count: 1, steps: [{ kind: 4, binding: { behavior: 0xffff, param1: 5, param2: 0 } }] };
+eq(c.call('TABLE_SET', { table: TableId.macro, index: 6, data: encodeEntry('macro', callMacro) }).status, Status.OK, 'マクロ6 → 5 を呼ぶ');
+const loopMacro = { wait_ms: 15, tap_ms: 30, step_count: 1, steps: [{ kind: 4, binding: { behavior: 0xffff, param1: 6, param2: 0 } }] };
+eq(c.call('TABLE_SET', { table: TableId.macro, index: 5, data: encodeEntry('macro', loopMacro) }).status, Status.BAD_ARGS, '5 → 6 は輪なので拒む');
+c.must('TABLE_CLEAR', { table: TableId.macro, index: 6 });
 
 // ---- 保存 → 書き出し → 新しい相手に入れる
 eq(c.must('STATUS_GET').unsaved_count as number > 0, true, '保存していない変更がある');

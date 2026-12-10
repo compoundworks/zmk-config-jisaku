@@ -48,7 +48,13 @@ export class ConicSim implements Transport {
     if (source instanceof WebAssembly.Module) {
       instance = await WebAssembly.instantiate(source, {});
     } else if (typeof Response !== 'undefined' && source instanceof Response) {
-      instance = (await WebAssembly.instantiateStreaming(source, {})).instance;
+      // サーバーが Content-Type: application/wasm で返さないと instantiateStreaming は失敗するので、バイトで読み直す
+      const copy = source.clone();
+      try {
+        instance = (await WebAssembly.instantiateStreaming(source, {})).instance;
+      } catch {
+        instance = (await WebAssembly.instantiate(await copy.arrayBuffer(), {})).instance;
+      }
     } else {
       instance = (await WebAssembly.instantiate(source as BufferSource, {})).instance;
     }

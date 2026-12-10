@@ -40,7 +40,7 @@ extern const conic_board_defaults conic_sim_board_defaults;
 #define CONIC_SIM_TX_CAP 65536
 
 /* 保存の鍵（割り当ては keymap の側＝この偽物が持つ） */
-#define CONIC_SIM_KEY_LAYER(i) (0x03000000u | (uint32_t)(i))
+#define CONIC_SIM_KEY_LAYER(id) (0x03000000u | (uint32_t)(id))
 #define CONIC_SIM_KEY_LAYER_META 0x03000100u
 
 typedef struct {
@@ -50,12 +50,13 @@ typedef struct {
     uint8_t data[CONIC_SIM_SLOT_BYTES];
 } conic_sim_slot;
 
+/* ZMK と同じく、割り当て・名前はレイヤーの id で持ち、並び順（index → id）を別に持つ */
 typedef struct {
     uint8_t count;
-    uint8_t ids[CONIC_LAYER_CAPACITY];
-    char names[CONIC_LAYER_CAPACITY][CONIC_SIM_NAME_MAX];
-    uint8_t name_len[CONIC_LAYER_CAPACITY];
-    conic_binding km[CONIC_LAYER_CAPACITY][CONIC_KEY_COUNT];
+    uint8_t order[CONIC_LAYER_CAPACITY];                  /* index → id（0 = 一番下） */
+    char names[CONIC_LAYER_CAPACITY][CONIC_SIM_NAME_MAX]; /* id ごと */
+    uint8_t name_len[CONIC_LAYER_CAPACITY];               /* id ごと */
+    conic_binding km[CONIC_LAYER_CAPACITY][CONIC_KEY_COUNT]; /* id ごと */
 } conic_sim_keymap;
 
 typedef struct {
@@ -97,13 +98,14 @@ void conic_sim_pad(conic_sim *s, int16_t dx, int16_t dy);
 void conic_sim_key(conic_sim *s, uint8_t position, bool pressed);
 void conic_sim_stick(conic_sim *s, int16_t x, int16_t y);
 conic_encoder_out conic_sim_encoder(conic_sim *s, uint8_t encoder, int8_t steps);
+/* layer はレイヤーの id */
 void conic_sim_layer(conic_sim *s, uint8_t layer, bool on);
 
 /* 保存の中身の書き出しと読み込み（"CNS1" + 件数 u16 + {key u32, len u16, data}） */
 size_t conic_sim_storage_export(const conic_sim *s, uint8_t *out, size_t cap);
 bool conic_sim_storage_import(conic_sim *s, const uint8_t *data, size_t len);
 
-/* 一番上の効いているレイヤーで、そのキーの割り当て（&trans は下へたどる） */
+/* 並び順で一番上の効いているレイヤーで、そのキーの割り当て（&trans は下へたどる） */
 conic_binding conic_sim_resolve(const conic_sim *s, uint8_t position);
 
 #endif

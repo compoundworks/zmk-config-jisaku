@@ -31,12 +31,14 @@ void conic_pointing_set_modifiers(conic_core *c, bool aim, bool boost) {
     c->mod_boost = boost;
 }
 
-/* 表7: 一番上の効いているレイヤーで、上書きのある物を使う */
+/* 表7: 並び順で一番上の効いているレイヤーから見て、上書きのある物を使う（表の位置はレイヤーの id） */
 static uint8_t resolve_mode(const conic_core *c, uint8_t dev, uint32_t ls, int32_t *speed) {
     uint8_t mode = (uint8_t)P(dev, CONIC_PITEM_POINTER_MODE);
     *speed = 1000;
-    for (int layer = CONIC_LAYER_CAPACITY - 1; layer >= 0; layer--) {
-        if (layer != 0 && !(ls & (1u << layer))) continue;
+    uint8_t ids[CONIC_LAYER_CAPACITY];
+    uint8_t nl = conic_layers_top_down(c, ls, ids);
+    for (uint8_t li = 0; li < nl; li++) {
+        uint8_t layer = ids[li];
         const uint8_t *e;
         if (conic_table_get(c, CONIC_TABLE_DEVICE_LAYER, (uint16_t)(dev * CONIC_LAYER_CAPACITY + layer), &e) < 0) break;
         uint8_t m = e[CONIC_T_DEVICE_LAYER_MODE_OFF];
@@ -419,6 +421,10 @@ static void am_set(conic_core *c, uint8_t dev, bool on) {
     a->active = on;
     if (on) {
         a->layer = (uint8_t)P(dev, CONIC_PITEM_AUTOMOUSE_AM_LAYER);
+        if (!conic_layer_exists(c, a->layer)) { /* 指しているレイヤーが無い: 入らない */
+            a->active = false;
+            return;
+        }
         if (c->hal && c->hal->layer_activate) c->hal->layer_activate(c->hal->ctx, a->layer);
     } else {
         if (c->hal && c->hal->layer_deactivate) c->hal->layer_deactivate(c->hal->ctx, a->layer);
@@ -474,6 +480,15 @@ void conic_automouse_tick(conic_core *c, uint32_t t) {
 void conic_automouse_layer_state(conic_core *c, uint32_t ls) {
     for (uint8_t dev = 0; dev < 2; dev++) {
         if (c->am[dev].active && !(ls & (1u << c->am[dev].layer))) c->am[dev].active = false;
+    }
+}
+
+/* 消すレイヤーにオートマウスレイヤーが向いていたら、出てから「切」にする（保存していない変更になる） */
+void conic_automouse_layer_removed(conic_core *c, uint8_t id) {
+    for (uint8_t dev = 0; dev < 2; dev++) {
+        if (c->am[dev].active && c->am[dev].layer == id) am_set(c, dev, false);
+        if (P(dev, CONIC_PITEM_AUTOMOUSE_AM_LAYER) == id && P(dev, CONIC_PITEM_AUTOMOUSE_AM_ENABLED))
+            conic_param_set(c, CONIC_DEV_PID(dev, CONIC_PITEM_AUTOMOUSE_AM_ENABLED), 0);
     }
 }
 

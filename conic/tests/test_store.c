@@ -259,7 +259,7 @@ TEST(macro_length_follows_step_count) {
     CHECK_EQ(set_entry(s, CONIC_TABLE_MACRO, 31, e, 5), CONIC_ST_OK);
     CHECK_EQ(set_entry(s, CONIC_TABLE_MACRO, 31, e, 4), CONIC_ST_BAD_ARGS);
     e[4] = 1;
-    e[5] = 4; /* 手順の種類の外 */
+    e[5] = 5; /* 手順の種類の外（4 = 別のマクロを呼ぶ） */
     CHECK_EQ(set_entry(s, CONIC_TABLE_MACRO, 31, e, 16), CONIC_ST_OUT_OF_RANGE);
     CHECK_EQ(set_entry(s, CONIC_TABLE_MACRO, 32, e, 5), CONIC_ST_OUT_OF_RANGE);
 }
@@ -314,4 +314,68 @@ TEST(encoder_and_stick_key_bindings_lookup) {
     CHECK_EQ(set_entry(s, CONIC_TABLE_STICK_KEYS, 0, sk, sizeof(sk)), CONIC_ST_OK);
     CHECK(conic_stick_key_binding(&s->core, 0, 0, &b));
     CHECK_EQ(b.param1, 0x70052);
+}
+
+/* ---------------------------------------------------------------- マクロから別のマクロを呼ぶ */
+
+static int set_macro_calls(conic_sim *s, uint16_t index, const int *calls, int n) {
+    uint8_t e[CONIC_TABLE_MACRO_ENTRY_MAX];
+    memset(e, 0, sizeof(e));
+    t_put16(e, 15);
+    t_put16(e + 2, 30);
+    e[4] = (uint8_t)(n + 1);
+    conic_binding kb = {CONIC_SIM_BEH_KP, 0x70004, 0};
+    e[5] = CONIC_MACRO_STEP_TAP;
+    conic_write_binding(e + 6, &kb);
+    for (int i = 0; i < n; i++) {
+        uint8_t *st = e + 5 + 11 * (i + 1);
+        st[0] = CONIC_MACRO_STEP_CALL;
+        conic_binding cb = {CONIC_BEHAVIOR_NONE, (uint32_t)calls[i], 0};
+        conic_write_binding(st + 1, &cb);
+    }
+    return set_entry(s, CONIC_TABLE_MACRO, index, e, 5u + 11u * (unsigned)(n + 1));
+}
+
+TEST(macro_call_depth_and_loops) {
+    conic_sim *s = t_sim();
+    int c;
+    /* 10 → 11 → 12（2段）は入る */
+    c = 12;
+    CHECK_EQ(set_macro_calls(s, 11, &c, 1), CONIC_ST_OK);
+    c = 11;
+    CHECK_EQ(set_macro_calls(s, 10, &c, 1), CONIC_ST_OK);
+    /* 12 → 13 にすると 10 から3段になる: 拒む */
+    c = 13;
+    CHECK_EQ(set_macro_calls(s, 12, &c, 1), CONIC_ST_BAD_ARGS);
+    /* 9 → 10 も 3段: 拒む */
+    c = 10;
+    CHECK_EQ(set_macro_calls(s, 9, &c, 1), CONIC_ST_BAD_ARGS);
+    /* 自分を呼ぶ・輪 */
+    c = 20;
+    CHECK_EQ(set_macro_calls(s, 20, &c, 1), CONIC_ST_BAD_ARGS);
+    c = 21;
+    CHECK_EQ(set_macro_calls(s, 20, &c, 1), CONIC_ST_OK);
+    c = 20;
+    CHECK_EQ(set_macro_calls(s, 21, &c, 1), CONIC_ST_BAD_ARGS);
+    /* 番号の外 */
+    c = 32;
+    CHECK_EQ(set_macro_calls(s, 22, &c, 1), CONIC_ST_OUT_OF_RANGE);
+    /* 1つのマクロから2つを呼ぶ（どちらも1段）は入る */
+    int two[2] = {11, 21};
+    CHECK_EQ(set_macro_calls(s, 23, two, 2), CONIC_ST_OK);
+    /* 段の数え方は変わった後の形で見る: 11 を空にすると 10 は1段になり、9 → 10 が入る */
+    uint8_t empty[5] = {15, 0, 30, 0, 0};
+    CHECK_EQ(set_entry(s, CONIC_TABLE_MACRO, 11, empty, 5), CONIC_ST_OK);
+    c = 10;
+    CHECK_EQ(set_macro_calls(s, 9, &c, 1), CONIC_ST_OK);
+    /* 種類の外 */
+    uint8_t bad[16] = {15, 0, 30, 0, 1, 5};
+    memset(bad + 6, 0xFF, 10);
+    CHECK_EQ(set_entry(s, CONIC_TABLE_MACRO, 24, bad, 16), CONIC_ST_OUT_OF_RANGE);
+    /* 保存して読み直しても入る */
+    CHECK_EQ(t_request(s, CONIC_OP_SAVE, NULL, 0, NULL), CONIC_ST_OK);
+    conic_sim_restart(s);
+    const uint8_t *e;
+    CHECK_EQ(conic_table_get(&s->core, CONIC_TABLE_MACRO, 9, &e), 27);
+    CHECK_EQ(e[5 + 11], CONIC_MACRO_STEP_CALL);
 }

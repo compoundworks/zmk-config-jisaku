@@ -32,10 +32,8 @@ size_t conic_status_encode(conic_core *c, uint8_t *o) {
     ds.battery_left = ds.battery_right = 255;
     if (c->hal && c->hal->device_status) c->hal->device_status(c->hal->ctx, &ds);
     uint32_t ls = c->hal && c->hal->layer_state ? c->hal->layer_state(c->hal->ctx) : 1;
-    uint8_t top = 0;
-    for (int i = 31; i >= 0; i--) {
-        if (ls & (1u << i)) { top = (uint8_t)i; break; }
-    }
+    uint8_t ids[CONIC_LAYER_CAPACITY];
+    uint8_t top = conic_layers_top_down(c, ls, ids) ? ids[0] : 0; /* 並び順で一番上の効いているレイヤーの id */
     uint16_t unsaved = conic_unsaved_count(c);
     uint8_t flags = (uint8_t)((unsaved ? 1 : 0) | (ds.usb_connected ? 2 : 0) | (ds.ble_connected ? 4 : 0) |
                               (ds.left_connected ? 8 : 0) | ((c->hal && (c->hal->caps & CONIC_CAP_SIMULATOR)) ? 16 : 0));
@@ -269,7 +267,8 @@ static int op_km_get(conic_core *c, const conic_packet *p, size_t *n) {
     if (p->len != 3) return CONIC_ST_BAD_ARGS;
     uint8_t layer = p->payload[0], start = p->payload[1], cnt = p->payload[2];
     if (cnt > KM_MAX) return CONIC_ST_BAD_ARGS;
-    if (layer >= layer_total(c) || start >= CONIC_KEY_COUNT) return CONIC_ST_OUT_OF_RANGE;
+    if (start >= CONIC_KEY_COUNT) return CONIC_ST_OUT_OF_RANGE;
+    if (!conic_layer_exists(c, layer)) return CONIC_ST_NOT_FOUND; /* layer はレイヤーの id */
     if (start + cnt > CONIC_KEY_COUNT) cnt = (uint8_t)(CONIC_KEY_COUNT - start);
     uint8_t *o = c->resp;
     o[0] = layer;
@@ -291,7 +290,8 @@ static int op_km_set(conic_core *c, const conic_packet *p, size_t *n) {
     if (p->len < 3) return CONIC_ST_BAD_ARGS;
     uint8_t layer = p->payload[0], start = p->payload[1], cnt = p->payload[2];
     if (cnt == 0 || cnt > KM_MAX || p->len != 3 + 10u * cnt) return CONIC_ST_BAD_ARGS;
-    if (layer >= layer_total(c) || start + cnt > CONIC_KEY_COUNT) return CONIC_ST_OUT_OF_RANGE;
+    if (start + cnt > CONIC_KEY_COUNT) return CONIC_ST_OUT_OF_RANGE;
+    if (!conic_layer_exists(c, layer)) return CONIC_ST_NOT_FOUND; /* layer はレイヤーの id */
     int bc = c->hal->behavior_count ? c->hal->behavior_count(c->hal->ctx) : -1;
     for (uint8_t i = 0; i < cnt; i++) {
         conic_binding b = conic_read_binding(p->payload + 3 + 10 * i);
@@ -342,7 +342,10 @@ static int op_layer_move(conic_core *c, const conic_packet *p, size_t *n) {
     if (p->len != 2) return CONIC_ST_BAD_ARGS;
     int total = layer_total(c);
     if (p->payload[0] >= total || p->payload[1] >= total) return CONIC_ST_OUT_OF_RANGE;
-    return conic_hal_status(c->hal->layer_move(c->hal->ctx, p->payload[0], p->payload[1]));
+    int st = conic_hal_status(c->hal->layer_move(c->hal->ctx, p->payload[0], p->payload[1]));
+    conic_on_layer_order_changed(c);
+    conic_status_poll(c);
+    return st;
 }
 
 static int op_layer_add(conic_core *c, const conic_packet *p, size_t *n) {
@@ -350,9 +353,12 @@ static int op_layer_add(conic_core *c, const conic_packet *p, size_t *n) {
     if (p->len) return CONIC_ST_BAD_ARGS;
     if (layer_total(c) >= CONIC_LAYER_CAPACITY) return CONIC_ST_NO_SPACE;
     int rc = c->hal->layer_add(c->hal->ctx);
+    conic_on_layer_order_changed(c);
     if (rc < 0) return conic_hal_status(rc);
+    if (rc >= c->layer_order_count) return CONIC_ST_INTERNAL;
     c->resp[0] = (uint8_t)rc;
-    *n = 1;
+    c->resp[1] = c->layer_order[rc];
+    *n = 2;
     return CONIC_ST_OK;
 }
 
@@ -362,7 +368,20 @@ static int op_layer_remove(conic_core *c, const conic_packet *p, size_t *n) {
     if (p->len != 1) return CONIC_ST_BAD_ARGS;
     if (p->payload[0] >= layer_total(c)) return CONIC_ST_OUT_OF_RANGE;
     if (layer_total(c) <= 1) return CONIC_ST_BUSY;
-    return conic_hal_status(c->hal->layer_remove(c->hal->ctx, p->payload[0]));
+    conic_on_layer_order_changed(c);
+    if (p->payload[0] >= c->layer_order_count) return CONIC_ST_OUT_OF_RANGE;
+    uint8_t id = c->layer_order[p->payload[0]];
+    if (id == 0) return CONIC_ST_BUSY; /* 既定のレイヤー（id 0）は消せない */
+    int rc = c->hal->layer_remove(c->hal->ctx, p->payload[0]);
+    if (rc < 0) {
+        conic_on_layer_order_changed(c);
+        return conic_hal_status(rc);
+    }
+    conic_automouse_layer_removed(c, id);
+    conic_tables_layer_removed(c, id);
+    conic_on_layer_order_changed(c);
+    conic_status_poll(c);
+    return CONIC_ST_OK;
 }
 
 /* ---------------------------------------------------------------- 表 */

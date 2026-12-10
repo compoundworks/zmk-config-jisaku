@@ -87,8 +87,10 @@ typedef struct conic_hal {
     /* 割り当て（ZMK の keymap に頼る。保存・捨てるも keymap の側で行う） */
     int (*behavior_count)(void *ctx);
     int (*behavior_info)(void *ctx, uint16_t index, conic_behavior_info *out);
+    /* layer はレイヤーの id（ZMK の zmk_keymap_get/set_layer_binding_at_idx と同じ・並べ替えても変わらない番号） */
     int (*km_get)(void *ctx, uint8_t layer, uint8_t position, conic_binding *out);
     int (*km_set)(void *ctx, uint8_t layer, uint8_t position, const conic_binding *b);
+    /* ここから下の index は並び順（0 = 一番下。上のレイヤーが勝つ）。layer_info が index → id を返す */
     int (*layer_count)(void *ctx);
     int (*layer_info)(void *ctx, uint8_t index, conic_layer_info *out);
     int (*layer_set_name)(void *ctx, uint8_t index, const char *name, size_t len);
@@ -100,7 +102,7 @@ typedef struct conic_hal {
     bool (*km_has_unsaved)(void *ctx);
     int (*km_factory_reset)(void *ctx);
 
-    /* レイヤーの状態 */
+    /* レイヤーの状態（ビットも引数もレイヤーの id） */
     uint32_t (*layer_state)(void *ctx);
     void (*layer_activate)(void *ctx, uint8_t layer);
     void (*layer_deactivate)(void *ctx, uint8_t layer);
@@ -252,6 +254,10 @@ typedef struct conic_core {
     uint8_t last_status[16];
     bool status_valid;
     uint32_t now;
+
+    /* レイヤーの並び順の写し（index → id・0 = 一番下）。conic_on_layer_order_changed で作り直す */
+    uint8_t layer_order[CONIC_LAYER_CAPACITY];
+    uint8_t layer_order_count;
 } conic_core;
 
 /* ---------------------------------------------------------------- 始める・通信 */
@@ -289,9 +295,10 @@ int conic_table_validate(const conic_core *c, uint8_t table, uint16_t index, con
 int conic_table_clear(conic_core *c, uint8_t table, uint16_t index); /* 0xFFFF = 全部 */
 conic_binding conic_read_binding(const uint8_t *p);
 void conic_write_binding(uint8_t *p, const conic_binding *b);
-/* スティックのキー入力の割り当て（表8）。空なら false */
+/* スティックのキー入力の割り当て（表8）。layer はレイヤーの id。空なら false */
 bool conic_stick_key_binding(const conic_core *c, uint8_t layer, uint8_t dir, conic_binding *out);
-/* エンコーダーの割り当て（表9）。空のレイヤーは下へたどる。見つからなければ false */
+/* エンコーダーの割り当て（表9）。layer_state のビットは id。並び順の上から見て、空のレイヤーは下へたどる。
+ * 見つからなければ false */
 bool conic_encoder_binding(const conic_core *c, uint8_t encoder, uint32_t layer_state, int8_t direction, conic_binding *out);
 
 /* ---------------------------------------------------------------- 入力 */
@@ -315,6 +322,20 @@ conic_encoder_out conic_encoder_input(conic_core *c, uint8_t encoder, int8_t ste
 void conic_on_key(conic_core *c, uint8_t position, bool pressed, uint8_t key_class, uint32_t t_ms);
 /* レイヤーの状態が変わった（EV_STATUS・オートマウスレイヤーの後始末） */
 void conic_on_layer_state(conic_core *c, uint32_t layer_state);
+
+/* ---------------------------------------------------------------- レイヤーの並び */
+
+/* 並び順の写しを HAL の layer_count・layer_info から作り直す（HAL が無ければ id の順）。
+ * KM_LAYER_MOVE・ADD・REMOVE・DISCARD・FACTORY_RESET の後は芯が自分で呼ぶ。
+ * ZMK の側で並びが変わった時（ZMK Studio など）は、ZMK につなぐ人が呼ぶ */
+void conic_on_layer_order_changed(conic_core *c);
+/* 効いているレイヤーの id を、上（勝つ方）から順に out に入れる。返すのは数。
+ * 既定のレイヤー（id 0）はいつも効いていて、それより下に並ぶレイヤーは見ない（ZMK と同じ） */
+uint8_t conic_layers_top_down(const conic_core *c, uint32_t layer_state, uint8_t out[CONIC_LAYER_CAPACITY]);
+/* そのレイヤーの id が今あるか */
+bool conic_layer_exists(const conic_core *c, uint8_t id);
+/* id の並び順の位置（無ければ -1） */
+int conic_layer_index_of(const conic_core *c, uint8_t id);
 /* 時刻を進める: 慣性スクロール・なめらかさの残り・オートマウスレイヤーの戻り・知らせの間引き */
 void conic_tick(conic_core *c, uint32_t t_ms, conic_tick_out *out);
 /* 次に conic_tick を呼んでほしい時刻までの ms（0 = 急がない） */
