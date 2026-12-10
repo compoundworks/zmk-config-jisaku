@@ -488,15 +488,16 @@ ZMK v0.3（v0.3-branch acfd8e5）の実装を conic の中に別の名前で写�
 | `src/typing_combo.c` | コンボ。`combo.c` の写し。表1（listener） |
 | `src/typing_tap_dance.c` | 2回押し。`behavior_tap_dance.c` の写し。compatible `conic,behavior-tap-dance` |
 | `src/typing_mod_morph.c` | Shift で別の文字。`behavior_mod_morph.c` の写し。compatible `conic,behavior-mod-morph` |
+| `src/typing_sticky_key.c` | ワンショット。`behavior_sticky_key.c` の写し。compatible `conic,behavior-sticky-key`（2026-12-10 の続きで足した） |
 | `src/typing_macro.c` | マクロ。`behavior_macro.c`・`behavior_queue.c` を読んで作った（写しではない。下の「マクロ」）。compatible `conic,behavior-macro` |
 | `src/typing_common.c`・`typing_internal.h` | 表を読む道具・表が変わった時の知らせの受け口 |
 | `src/typing_test.c` | テスト専用（`CONFIG_CONIC_TYPING_TEST`）。`&conic_test N` で表を書き換える |
-| `dts/conic_typing.dtsi` | `conic_mod_tap`・`conic_layer_tap`・`conic_macro`・`conic_tap_dance`・`conic_mod_morph` |
+| `dts/conic_typing.dtsi` | `conic_mod_tap`・`conic_layer_tap`・`conic_sticky_key`・`conic_sticky_layer`・`conic_macro`・`conic_tap_dance`・`conic_mod_morph` |
 | `dts/conic_typing_pointer.dtsi` | `conic_aim_tap`・`conic_boost_tap`（`conic_behaviors.dtsi` の終わりで include） |
 | `dts/bindings/conic,behavior-*.yaml` | 上の binding |
-| `tests/typing-*` | ZMK の native テスト（下の「テスト」） |
+| `tests/typing-*`・`tests/gen_typing_tests.py` | ZMK の native テスト（下の「テスト」）と、それを作るスクリプト（期待する記録の理由はスクリプトの中） |
 | `Kconfig` | `CONFIG_CONIC_TYPING`（既定 y・CONIC_CORE があれば）と大きさの設定 |
-| `scripts/check_listener_order.py` | conic_keys → conic_hold_tap → conic_combo → conic_tap_dance → keymap の順も調べる |
+| `scripts/check_listener_order.py` | conic_keys → conic_hold_tap → conic_combo → conic_tap_dance → keymap の順と、keycode の conic_hold_tap → conic_sticky_key → caps_word → key_repeat → hid_listener の順も調べる |
 
 `config/jisaku.keymap`: `&mt`→`&conic_mod_tap`、`&lt`→`&conic_layer_tap`、`&m_paren` などのマクロ→`&conic_macro 0/1/2`。devicetree の `combos` と3つのマクロは `status = "disabled"` にして ZMK では動かさない（中身は表の既定の元として残す。`scripts/board_defaults_to_c.py` と `conic/tools/keymap_to_c.py` が読む）。前の `&mt {…}`・`&lt {…}` の設定は消した（同じ値が表3の既定と dtsi にある）。
 
@@ -511,6 +512,8 @@ ZMK v0.3（v0.3-branch acfd8e5）の実装を conic の中に別の名前で写�
 | `conic_tap_dance` | `&conic_tap_dance 番号` | 1 | 表5 | 2回押し |
 | `conic_mod_morph` | `&conic_mod_morph 番号` | 1 | 表6 | Shift で別の文字 |
 | `conic_macro` | `&conic_macro 番号` | 1 | 表2 | マクロ |
+| `conic_sticky_key` | `&conic_sticky_key キー` | 1 | パラメーター `typing_sticky_release_ms` | ワンショット（ZMK の `&sk` と同じ。離すまでの時間だけパラメーター） |
+| `conic_sticky_layer` | `&conic_sticky_layer レイヤー` | 1 | パラメーター `typing_sticky_release_ms` | ワンショットのレイヤー（ZMK の `&sl` と同じ。quick-release） |
 | （コンボ） | — | — | 表1 | behavior ではない（listener） |
 
 - 名前は練習の相手の仮の名前（`conic_mod_tap`・`conic_layer_tap`・`conic_macro`・`conic_tap_dance`・`conic_mod_morph`）に合わせた。`conic_aim_tap`・`conic_boost_tap` は練習の相手にまだ無い。
@@ -530,10 +533,10 @@ ZMK v0.3（v0.3-branch acfd8e5）の実装を conic の中に別の名前で写�
 | 5 tap_dance | tap1〜3・term_ms（0 = `typing_tap_dance_term_ms`） | 数 = 最後の空でない binding まで。間の空は「何もしない」 |
 | 6 mod_morph | flags（ENABLED・KEEP_MODS）・mods・normal・morphed | KEEP_MODS は1ビットなので「mods を全部残す」の意味にした（ZMK の keep-mods は mask） |
 
-- パラメーター: `typing_combo_timeout_ms`・`typing_tap_dance_term_ms` は使う。`typing_sticky_release_ms` は使っていない（ワンショットは ZMK の `&sk`・`&sl` をそのまま使っていて、その時間は devicetree の定数。ZMK の既定 1000ms と同じ）。
+- パラメーター: `typing_combo_timeout_ms`・`typing_tap_dance_term_ms`・`typing_sticky_release_ms`（`&conic_sticky_key`・`&conic_sticky_layer` が押した時に読む。ZMK の `&sk`・`&sl` は devicetree の 1000ms のまま）を使う。`jisaku.keymap` に `&sk`・`&sl` は無いので置き換えは無い。
 - 「長押しになるまで」の既定は typing のパラメーターに無い。表3の tapping_term_ms（既定 200）がそれに当たる。
 - 長押しの型に表3の項目が無い物（retro-tap・hold-trigger-key-positions・hold-trigger-on-release・hold-while-undecided）は devicetree の定数のまま（keymap では使っていない）。
-- 表3 #2（AIM・速くするの長押し）は定義の既定が無いので、空の1件の既定（hold-preferred・200ms・quick-tap 0）で動く（推測。定義の template から）。
+- 表3 の既定: #0（`&conic_mod_tap`）= balanced・200ms・quick-tap 150、#1（`&conic_layer_tap`）= tap-preferred・200ms・quick-tap 150（どちらも定義 `conic_link.json` の既定＝前の `&mt`・`&lt`）。#2（`&conic_aim_tap`・`&conic_boost_tap`）= hold-preferred・200ms・quick-tap 0・prior-idle 0 を板の既定に入れた（`scripts/board_defaults_to_c.py`）。理由: AIM・速くするは「押している間ずっと効かせる」物なので、200ms を待たずに別のキー（クリックなど）が押されたら長押しに決める hold-preferred にした。quick-tap は、続けて押した時も長押しとして使えるよう 0（#0 の 150 は文字の連打のため）。`typing-table-change` で、devicetree を balanced 400 にした `conic-hold-tap = <2>` の hold-tap が、表の hold-preferred 200 で動く事を確かめた。
 
 ## 写した元から変えた所（理由）
 
@@ -541,7 +544,8 @@ ZMK v0.3（v0.3-branch acfd8e5）の実装を conic の中に別の名前で写�
 - **長押し**: `config->tapping_term_ms` などを、押した時に読んだ `t` に変えた。核の準備ができる前（起動後 約 0.1 秒）は devicetree の値。
 - **コンボ**: `combos[]` を表1から作る（キーの数の少ない順・同じ数なら表の番号順＝ZMK の並べ方と同じ）。レイヤーの判定は ZMK が「一番上の有効なレイヤーの index」をビットと比べるのを、index → id に直して比べる（並べ替えていなければ同じ）。コンボの behavior の position は `ZMK_VIRTUAL_KEY_POSITION_BEHAVIOR_INPUT_PROCESSOR(0, 32) + 表の番号`（ZMK の仮想の位置の後ろ）。
 - **表が変わった時**: コンボは、待っているキー（コンボの残りを待っている間）があればコンボにせず普通のキーとして流し、作り直す。押しっぱなしのコンボは写した binding で離す。マクロは、動いているマクロ（CALL の先を含む）の1件が変わったら止め、そのマクロが押したままのキーを全部離す。長押し・2回押し・Shift で別の文字は、押した時に写すだけなので何もしない。
-- **表が変わった事の知らせ**: `hal_device.c` の `conic_zmk_hal_table_changed()` を直さずに受けるため、`typing_common.c` が、核の準備ができた後に system workqueue の上で HAL を写し、`table_changed` だけを「元を呼んでから `conic_typing_table_changed()`」に差し替える（`CONFIG_CONIC_TYPING_WRAP_TABLE_CHANGED`）。**後で**: `hal_device.c` から `conic_typing_table_changed()` を直接呼ぶ形にしたら、この差し替えを切る（2回呼ばれないように）。
+- **表が変わった事の知らせ**: `hal_device.c` の `conic_zmk_hal_table_changed()` が、核の準備ができていて system workqueue の上なら `conic_typing_table_changed()` を呼ぶ（`CONFIG_CONIC_TYPING` の時だけ）。前にあった「HAL を写して table_changed を差し替える」仕組み（`CONFIG_CONIC_TYPING_WRAP_TABLE_CHANGED`）は消した。
+- **ワンショット**: ZMK の `behavior_sticky_key.c` から変えたのは、離すまでの時間を押した時にパラメーターから読んで押している物の側に持つ事だけ（核の準備ができる前は devicetree の 1000ms）。listener の名前は `conic_sticky_key`。
 - **listener の名前**: `conic_hold_tap`・`conic_combo`・`conic_tap_dance`。大域の変数は static にした（ZMK の物と同時にリンクされるため）。
 
 ### マクロ（ZMK の behavior queue を使わない理由）
@@ -558,7 +562,7 @@ ZMK の `zmk_behavior_queue_add()` は押す・離すを1つずつ k_msgq に入
 `right`・`right_log` の組み立ての後の検査（`build/<名前>/zephyr/conic_listener_order.txt`）:
 `conic_keys` → `conic_hold_tap` → `conic_combo` → `conic_tap_dance` → `conic_activity` → `activity` → `behavior_hold_tap`（ZMK の `&mt`・`&lt` が Studio のために残る時）→ `keymap`。
 ZMK の元の並び（hold_tap → combo → tap_dance → keymap）と同じ順。`activity` が conic の3つより後ろになった（ZMK では hold-tap の前）。activity は時刻を覚えるだけなので、預かったキーは出し直した時に数えられる（スリープの判定が最大で長押しの決まるまでの間だけ遅れる。害は無い見込み・推測）。
-`keycode_state_changed` の順: `conic_hold_tap` → `conic_combo` → ZMK の sticky_key → caps_word → key_repeat → hid_listener。ZMK ではコンボが sticky_key などの後ろだったが、コンボのこの listener は「最後に打った時刻」を覚えて BUBBLE するだけなので、結果は変わらない（ソースで確認）。
+`keycode_state_changed` の順: `conic_hold_tap` → `conic_combo` → `conic_sticky_key` →（ZMK の hold_tap・sticky_key）→ caps_word → key_repeat → hid_listener。ZMK ではコンボが sticky_key などの後ろだったが、コンボのこの listener は「最後に打った時刻」を覚えて BUBBLE するだけなので、結果は変わらない（ソースで確認）。
 
 ## ZMK の特別なキーとの組み合わせ（ソースで確認）
 
@@ -572,13 +576,16 @@ ZMK の元の並び（hold_tap → combo → tap_dance → keymap）と同じ順
 |---|---|
 | `typing-default-zmk` | ZMK の元の物（コンボ3つ・マクロ3つ・`&mt`・`&lt` を前の keymap と同じ設定で）で、ESC・DEL・LG(Z) のコンボ、コンボの時間切れ、`&mt` の tap・hold・balanced の割り込み、`&lt` の hold・tap、マクロ3つ |
 | `typing-default-conic` | 同じ押し方を conic の物（板の既定の表・表3の既定）で。期待する記録は上と同じ。workflow の最後の手順が、2つの実際の記録（`keycode_events.log`）を diff で比べる |
-| `typing-table-change` | `&conic_test N` で表を書き換えた後: 表4（キーごと 400ms）と表3（400ms）で同じ 300ms の長押しが tap に変わる・コンボの組み合わせと出す物が変わる・2回押し（1回 = A・2回 = B）・Shift で別の文字（C／Shift で D）・マクロの CALL（E → F → G、2段） |
+| `typing-table-change` | `&conic_test N` で表を書き換えた後: 表4（キーごと 400ms）と表3（400ms）で同じ 300ms の長押しが tap に変わる・コンボの組み合わせと出す物が変わる・2回押し（1回 = A・2回 = B）・Shift で別の文字（C／Shift で D）・マクロの CALL（E → F → G、2段）。表3 #2 の板の既定（hold-preferred 200）・パラメーター `typing_sticky_release_ms` を 300 にするとワンショットの Shift が先に切れる |
+| `typing-sticky-zmk`・`typing-sticky-conic` | ZMK の `&sk LSHFT`・`&sl 1` と conic の `&conic_sticky_key`・`&conic_sticky_layer` を同じ押し方で: ワンショットの Shift で大文字・1000ms で切れる・ワンショットのレイヤー（quick-release）。期待する記録は同じ。workflow が2つの記録も diff で比べる |
 | `typing-change-while-held` | コンボを押したまま消す・Shift で別の文字を押したまま書き換える・長押しが hold に決まった後に表3を書き換える・マクロの PRESS の最中に書き換える → どれも押したキーが離れる |
 
 - 8×8 の mock（position = 行×8＋列）にして、position の番号を `jisaku.keymap` と同じにした（板の既定のコンボの 14・15・16・20・21 がそのまま使える）。
-- 期待する記録は手で書いた（ZMK の hid_listener の行の形）。まだ一度も動かしていないので、時間の数え方などで直しが要るかもしれない。
+- 期待する記録は `tests/gen_typing_tests.py` の中で手で書いた（理由はその横）。今の物を写して合わせた所は無い。
+- kscan の mock の msec は「そのイベントの後に次まで待つ時間」（`kscan_mock.c` が、出したイベントの msec で次を予約する。最初のイベントの msec は最初の待ちにも使う）。スクリプトは「前の待ち」で書いて変換する。最初は「前の待ち」のまま置いていて、全部ずれてコンボが1つも出なかった（GitHub Actions 48490529829）。
+- 結果（2026-12-10・GitHub Actions 48491777460）: `core-boot` と `typing-*` 6つが全部通り、ZMK と conic の記録の diff（2組）も同じ。`Build ZMK firmware`（48491778124）も通った。
 
-## 組み立ての結果（2026-12-10・`CONIC_BUILD_ROOT=~/conic-fw/build-b`・全部 `-p`）
+## 組み立ての結果（2026-12-10・`CONIC_BUILD_ROOT=~/conic-fw/build-b`・全部 `-p`。ワンショットを足す前）
 
 | 名前 | 結果 | UF2 | FLASH / RAM |
 |---|---|---|---|
@@ -588,6 +595,7 @@ ZMK の元の並び（hold_tap → combo → tap_dance → keymap）と同じ順
 
 - conic の typing のファイルの大きさ（リンク前の .obj の合計）: コードと定数 約 8.0 KB・初期値つきの変数 179 B・bss 約 8.9 KB（コンボ 3.8 KB・長押し 2.7 KB・2回押し 1.5 KB・マクロ 0.4 KB など。ZMK の元の物と同じ大きさの預かり場所を持つため）。ZMK の combo.c（コンボ0件になる）とマクロの behavior は組み込まれなくなった。
 - 警告: conic のファイルと `config/jisaku.keymap` からは 0。
+- ワンショットを足した後（2026-12-10 の続き・`-p` なし）: right FLASH 315,728 B / RAM 122,890 B（UF2 631,808）、right_log 357,468 / 108,908（UF2 715,264）、left は変わらず。`typing_sticky_key.c` はコード 1.5 KB・bss 0.9 KB。conic のファイルからの警告は 0。
 - `CONFIG_CONIC_TYPING_TEST=y` と test の node を足した組み立てで `typing_test.c` が警告なしで通る事を確かめた（Mac の right で。テスト自体は native_posix）。
 
 ## 実機で確かめる事（手順つき）
@@ -598,6 +606,6 @@ ZMK の元の並び（hold_tap → combo → tap_dance → keymap）と同じ順
 4. **コンボを変える**: 表1 に新しいコンボを書くと、すぐ効く。layers を1つのレイヤーだけにすると、そのレイヤーの時だけ効く。
 5. **2回押し・Shift で別の文字・マクロ**: 表5・表6・表2 を書いて、keymap のキーに `&conic_tap_dance 0`・`&conic_mod_morph 0`・`&conic_macro 3` を割り当て（アプリの KM_SET）、動く。マクロの CALL が2段まで動く。
 6. **押しっぱなしにならない**: コンボを押したままアプリでそのコンボを消す・長いマクロ（PRESS と WAIT）の最中にそのマクロを書き換える → キーが残らない（Mac のキーボードビューアで見る）。
-7. **ワンショット・Caps Word**: `&sk LSHFT` の後に `&conic_mod_tap` の tap・コンボの文字が大文字になる。Caps Word が conic のマクロの文字に掛かる。
+7. **ワンショット・Caps Word**: `&conic_sticky_key LSHFT` を割り当て、アプリで `typing_sticky_release_ms` を変えると、押して離した後に Shift が切れるまでの時間が変わる。`&conic_sticky_key LSHFT` の後に `&conic_mod_tap` の tap・コンボの文字が大文字になる。Caps Word が conic のマクロの文字に掛かる。
 8. **AIM の長押し**: `&conic_aim_tap 0 キー` を割り当て、長押しの間ポインターが遅くなり、短く押すとキーが出る。
 9. **ZMK Studio**: 一覧に `Conic mod-tap` などが出て、引数の数が合う（`conic_macro` は1つ）。
