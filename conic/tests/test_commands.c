@@ -683,6 +683,8 @@ TEST(same_seq_resends_previous_answer_without_running_again) {
     uint8_t rm2[1] = {11};
     CHECK_EQ(t_request_seq(s, 7, CONIC_OP_KM_LAYER_REMOVE, rm2, 1, NULL), CONIC_ST_OK);
     CHECK_EQ(t_request_seq(s, 1, CONIC_OP_HELLO, NULL, 0, NULL), CONIC_ST_OK);
+    CHECK(s->locked);                /* HELLO でロックが閉じる */
+    conic_sim_set_locked(s, false);  /* 人がキーボードの上で外した */
     rm2[0] = 10;
     CHECK_EQ(t_request_seq(s, 7, CONIC_OP_KM_LAYER_REMOVE, rm2, 1, NULL), CONIC_ST_OK);
     CHECK_EQ(s->km.count, 10);

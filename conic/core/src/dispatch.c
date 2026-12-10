@@ -175,9 +175,12 @@ static int op_param_set(conic_core *c, const conic_packet *p, size_t *n) {
         const uint8_t *q = p->payload + 1 + 6 * i;
         uint16_t id = conic_get_u16(q);
         int32_t v = (int32_t)conic_get_u32(q + 2);
-        int st = (id == CONIC_PID_SYSTEM_SECURITY_LOCK && conic_is_locked(c) && v != conic_param(c, id))
-                     ? CONIC_ST_LOCKED /* ロック中はロックを切れない */
+        bool lp = conic_param_needs_unlock(id) && conic_param_index(id) >= 0;
+        int32_t before = lp ? conic_param(c, id) : 0;
+        int st = (lp && conic_is_locked(c) && v != before)
+                     ? CONIC_ST_LOCKED /* ロックの下のパラメーターはロック中に変えられない（同じ値はよい） */
                      : conic_param_set(c, id, v);
+        if (lp && st == CONIC_ST_OK && conic_param(c, id) != before) c->lock_param_changed = true;
         if (st && !first_err) first_err = st;
         int idx = conic_param_index(id);
         conic_put_u16(o + pos, id);
@@ -195,10 +198,24 @@ static int op_param_reset(conic_core *c, const conic_packet *p, size_t *n) {
     if (cnt > MAX_LIST || p->len != 1 + 2u * cnt) return CONIC_ST_BAD_ARGS;
     uint16_t done = 0;
     int first_err = CONIC_ST_OK;
+    bool locked = conic_is_locked(c);
     if (cnt == 0) {
+        /* 全部: ロック中に、ロックの下のパラメーターのどれかが既定と違えば、何も変えずに LOCKED */
+        for (int i = 0; i < CONIC_PARAM_COUNT && locked; i++) {
+            const conic_param_desc *d = conic_param_desc_at(i);
+            if (conic_param_needs_unlock(d->id) && c->param_cur[i] != d->def) {
+                conic_put_u16(c->resp, 0);
+                *n = 2;
+                return CONIC_ST_LOCKED;
+            }
+        }
         for (int i = 0; i < CONIC_PARAM_COUNT; i++) {
-            if (c->param_cur[i] != conic_param_desc_at(i)->def) done++;
-            conic_param_set(c, conic_param_desc_at(i)->id, conic_param_desc_at(i)->def);
+            const conic_param_desc *d = conic_param_desc_at(i);
+            if (c->param_cur[i] != d->def) {
+                done++;
+                if (conic_param_needs_unlock(d->id)) c->lock_param_changed = true;
+            }
+            conic_param_set(c, d->id, d->def);
         }
     } else {
         for (uint8_t i = 0; i < cnt; i++) {
@@ -208,7 +225,15 @@ static int op_param_reset(conic_core *c, const conic_packet *p, size_t *n) {
                 if (!first_err) first_err = CONIC_ST_NOT_FOUND;
                 continue;
             }
-            conic_param_set(c, id, conic_param_desc_at(idx)->def);
+            int32_t def = conic_param_desc_at(idx)->def;
+            if (conic_param_needs_unlock(id) && conic_param(c, id) != def) {
+                if (locked) { /* その1件だけ変えない */
+                    if (!first_err) first_err = CONIC_ST_LOCKED;
+                    continue;
+                }
+                c->lock_param_changed = true;
+            }
+            conic_param_set(c, id, def);
             done++;
         }
     }
@@ -237,11 +262,7 @@ static int op_save(conic_core *c, const conic_packet *p, size_t *n) {
 static int op_discard(conic_core *c, const conic_packet *p, size_t *n) {
     if (p->len) return CONIC_ST_BAD_ARGS;
     uint16_t r = 0;
-    bool locked = conic_is_locked(c);
-    int st = conic_discard(c, &r);
-    /* ロック中に DISCARD でロックが切れる（保存してある値が 0）のを防ぐ: 今の 1 を残す（保存していない変更になる） */
-    if (locked && conic_param(c, CONIC_PID_SYSTEM_SECURITY_LOCK) == 0)
-        conic_param_set(c, CONIC_PID_SYSTEM_SECURITY_LOCK, 1);
+    int st = conic_discard(c, &r); /* ロック中はロックの下のパラメーターを始めから対象にしない（conic_discard の中） */
     conic_put_u16(c->resp, r);
     *n = 2;
     return st;
@@ -678,6 +699,7 @@ void conic_link_closed(conic_core *c) {
 }
 
 void conic_on_lock_changed(conic_core *c) {
+    conic_forget_last_request(c); /* 送り直しで、ロックの判定の前の返事を返さない */
     if (conic_is_locked(c)) c->telem_mask &= ~(uint32_t)CONIC_TELEM_KEY;
     conic_status_poll(c);
 }
@@ -701,6 +723,12 @@ void conic_handle_packet(conic_core *c, const conic_packet *p) {
     if (p->op == CONIC_OP_HELLO) {
         conic_forget_last_request(c);
         c->telem_mask = 0; /* つなぎ直した相手に前の知らせを流し続けない */
+        /* 新しくつないだ相手は必ず HELLO を送る: ロックを閉じる（ポートの開け閉めを見逃しても外れたままにしない） */
+        if (conic_lock_in_use(c) && c->hal->lock_close) {
+            bool was_locked = conic_is_locked(c);
+            c->hal->lock_close(c->hal->ctx);
+            if (!was_locked && conic_is_locked(c)) conic_on_lock_changed(c);
+        }
     }
     if (p->seq != 0 && c->last_req.valid && c->last_req.seq == p->seq && c->last_req.op == p->op &&
         c->last_req.req_crc == crc) {
@@ -710,9 +738,11 @@ void conic_handle_packet(conic_core *c, const conic_packet *p) {
     size_t n = 0;
     int st = CONIC_ST_UNKNOWN_OP;
     bool locked = conic_is_locked(c);
-    if (!locked && conic_lock_in_use(c) && c->hal->lock_touch) c->hal->lock_touch(c->hal->ctx);
+    c->lock_param_changed = false;
     if (locked && conic_op_needs_unlock(p->op)) {
         st = CONIC_ST_LOCKED; /* 実行しない */
+    } else if (locked && conic_op_locked_when_dirty(p->op) && conic_lock_dirty(c)) {
+        st = CONIC_ST_LOCKED; /* ロックの下の保存していない変更を、ロック中に確定・破棄させない */
     } else {
         for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
             if (ops[i].op == p->op) {
@@ -721,6 +751,11 @@ void conic_handle_packet(conic_core *c, const conic_packet *p) {
             }
         }
     }
+    /* 自動で閉じるまでを延ばすのは、ロックの下の命令と、ロックの下のパラメーターを変えた時だけ
+     * （読む命令・HELLO・TELEMETRY_SET・普通の PARAM_SET・SAVE では延ばさない） */
+    if (!locked && conic_lock_in_use(c) && c->hal->lock_touch &&
+        ((conic_op_needs_unlock(p->op) && st == CONIC_ST_OK) || c->lock_param_changed))
+        c->hal->lock_touch(c->hal->ctx);
     /* 失敗した時は payload を付けない。ただし PARAM_SET・PARAM_GET のように項目ごとの結果がある物は付ける */
     if (st != CONIC_ST_OK && p->op != CONIC_OP_PARAM_SET && p->op != CONIC_OP_PARAM_RESET && p->op != CONIC_OP_SAVE) n = 0;
     conic_send(c, CONIC_KIND_RESPONSE, p->seq, p->op, (uint8_t)st, c->resp, n);

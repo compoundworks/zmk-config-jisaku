@@ -129,7 +129,7 @@ export class ConicSim implements Transport {
   }
   layer(layer: number, on: boolean): void { this.x.conic_sim_layer(layer, on ? 1 : 0); this.pump(); }
   layerState(): number { return this.x.conic_sim_layer_state() >>> 0; }
-  /** ロックを閉じる・外す（テストと画面の撮影のため。実機ではキーボードの上の決まったキー） */
+  /** ロックを閉じる・外す（テストと画面の撮影のため。実機ではキーボードの上の決まったキー）。HELLO を送ると実機と同じく閉じるので、書き込みを試す時は HELLO の後に setLocked(false) */
   setLocked(locked: boolean): void { this.x.conic_sim_set_locked(locked ? 1 : 0); this.pump(); }
   locked(): boolean { return this.x.conic_sim_locked() !== 0; }
 

@@ -286,8 +286,10 @@ int conic_table_validate(const conic_core *c, uint8_t table, uint16_t index, con
             const uint8_t *sp = data + CONIC_T_MACRO_STEPS_OFF + k * CONIC_T_MACRO_STEPS_STRIDE;
             uint8_t kind = sp[CONIC_T_MACRO_STEPS_KIND_OFF];
             conic_binding b = conic_read_binding(sp + CONIC_T_MACRO_STEPS_BINDING_OFF);
-            /* マクロから別のマクロを呼ぶ道は CALL だけ（押す手順に conic_macro を書かせない） */
-            if (kind <= CONIC_MACRO_STEP_RELEASE && b.behavior != CONIC_BEHAVIOR_NONE && b.behavior == c->beh_macro)
+            /* マクロから別の物を呼ぶ道は CALL だけ: 押す手順に conic_macro・conic_tap_dance・conic_mod_morph を書かせない
+             * （マクロ → 2回押し → マクロ のような輪を作らせない） */
+            if (kind <= CONIC_MACRO_STEP_RELEASE && b.behavior != CONIC_BEHAVIOR_NONE &&
+                (b.behavior == c->beh_macro || b.behavior == c->beh_tap_dance || b.behavior == c->beh_mod_morph))
                 return CONIC_ST_OUT_OF_RANGE;
             if (kind == CONIC_MACRO_STEP_WAIT && b.param1 > CONIC_MACRO_WAIT_MAX_MS) return CONIC_ST_OUT_OF_RANGE;
         }
@@ -655,6 +657,16 @@ static bool km_unsaved(const conic_core *c) {
     return c->hal && c->hal->km_has_unsaved && c->hal->km_has_unsaved(c->hal->ctx);
 }
 
+bool conic_lock_dirty(const conic_core *c) {
+    for (int i = 0; i < CONIC_PARAM_COUNT; i++) {
+        if (c->param_cur[i] != c->param_saved[i] && conic_param_needs_unlock(conic_param_descs[i].id)) return true;
+    }
+    for (uint32_t i = 0; i < CONIC_TABLE_ENTRY_TOTAL; i++) {
+        if (dirty_get(c, i)) return true;
+    }
+    return km_unsaved(c);
+}
+
 uint16_t conic_unsaved_count(const conic_core *c) {
     uint16_t n = 0;
     for (int i = 0; i < CONIC_PARAM_COUNT; i++) n += c->param_cur[i] != c->param_saved[i];
@@ -722,8 +734,11 @@ int conic_save(conic_core *c, uint16_t *written) {
 
 int conic_discard(conic_core *c, uint16_t *restored) {
     uint16_t n = 0;
+    bool locked = conic_is_locked(c);
     for (int i = 0; i < CONIC_PARAM_COUNT; i++) {
         if (c->param_cur[i] == c->param_saved[i]) continue;
+        /* ロック中はロックの下のパラメーターを始めから対象にしない（通知を1度も出さない） */
+        if (locked && conic_param_needs_unlock(conic_param_descs[i].id)) continue;
         c->param_cur[i] = c->param_saved[i];
         notify_param(c, conic_param_descs[i].id, c->param_cur[i]);
         n++;

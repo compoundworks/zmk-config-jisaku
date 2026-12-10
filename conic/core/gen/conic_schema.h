@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 #define CONIC_PROTOCOL_VERSION 1
-#define CONIC_SCHEMA_HASH 0x9BC08063u
+#define CONIC_SCHEMA_HASH 0xB3581D34u
 #define CONIC_MAX_PAYLOAD 256
 #define CONIC_KEY_COUNT 62
 #define CONIC_LAYER_CAPACITY 12
@@ -95,7 +95,20 @@ static inline bool conic_op_needs_unlock(uint8_t op) {
     case CONIC_OP_TABLE_CLEAR:
     case CONIC_OP_TABLE_RESET:
     case CONIC_OP_REBOOT:
+    case CONIC_OP_BT_SELECT:
     case CONIC_OP_BT_CLEAR:
+    case CONIC_OP_OUTPUT_SELECT:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* ロック中、保存していない「ロックの下の変更」がある時だけ止める命令（定義の "lock": "dirty"） */
+static inline bool conic_op_locked_when_dirty(uint8_t op) {
+    switch (op) {
+    case CONIC_OP_SAVE:
+    case CONIC_OP_DISCARD:
         return true;
     default:
         return false;
@@ -764,7 +777,24 @@ static const conic_param_desc conic_param_descs[CONIC_PARAM_COUNT] = {
     {0x2104, 1, 0, 0, 1, 0, 1}, /* wheel_accel */
     {0x2105, 0, 0, 1, 10, 4, 1}, /* wheel_accel_max */
 };
+#endif
 
+/* ロックの下のパラメーター（定義の "lock": true）。ロック中は値を変えられない */
+static inline bool conic_param_needs_unlock(uint16_t id) {
+    switch (id) {
+    case 0x0102: /* system_security_lock */
+    case 0x1029: /* trackball_mode */
+    case 0x1031: /* trackball_am_layer */
+    case 0x1129: /* trackpad_mode */
+    case 0x1131: /* trackpad_am_layer */
+    case 0x1229: /* stick_mode */
+        return true;
+    default:
+        return false;
+    }
+}
+
+#ifdef CONIC_SCHEMA_DEFINE_TABLES
 #define CONIC_FIELD_DESC_COUNT 31
 static const conic_field_desc conic_field_descs[CONIC_FIELD_DESC_COUNT] = {
     {0, 1, -1, 1, 1, -1, 0LL, 3LL}, /* flags */

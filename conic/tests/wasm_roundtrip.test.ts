@@ -65,6 +65,10 @@ eq(hello.key_count, 62, 'キーの数');
   eq(Array.from(hello.device_uid as Uint8Array), want, '機器ごとの番号（8 バイト・混ぜた物）');
   eq(Array.from(c.must('HELLO').device_uid as Uint8Array), want, '機器ごとの番号は毎回同じ');
 }
+// HELLO でロックが閉じる（実機と同じ）。この後の書き込みのテストのため、人がキーボードの上で外した事にする
+ok(c.sim.locked(), 'HELLO でロックが閉じる');
+ok((c.must('STATUS_GET').flags as number) & 32, 'HELLO の後の STATUS は「ロック中」');
+c.sim.setLocked(false);
 const status = c.must('STATUS_GET');
 const firstBehaviors = c.must('KM_BEHAVIORS', { start: 0 }).items as { id: number; name: string }[];
 const kpId = firstBehaviors.find((b) => b.name === 'key_press')!.id;
@@ -261,12 +265,16 @@ ok(!(c2.sim.layerState() & (1 << 7)), '700ms で戻った');
 {
   ok((c.must('HELLO').capabilities as number) & (1 << 11), 'HELLO の機能に LOCKING');
   const name = new TextEncoder().encode('x');
-  c.sim.setLocked(true);
-  ok(c.sim.locked(), '練習の相手がロック中');
+  ok(c.sim.locked(), '練習の相手がロック中（HELLO で閉じた）');
   ok((c.must('STATUS_GET').flags as number) & 32, 'STATUS の LOCKED の印');
   eq(c.call('KM_LAYER_ADD', { name }).status, Status.LOCKED, 'ロック中の KM_LAYER_ADD は LOCKED');
   eq(c.call('TABLE_RESET', { table: 1, index: 0 }).status, Status.LOCKED, 'ロック中の TABLE_RESET は LOCKED');
   eq(c.call('STATUS_GET').status, Status.OK, 'ロック中も読む命令は通る');
+  eq(c.call('OUTPUT_SELECT', { output: 1 }).status, Status.LOCKED, 'ロック中の OUTPUT_SELECT は LOCKED');
+  const amLayer = c.call('PARAM_SET', { items: [{ id: ParamId.trackball_am_layer, value: 5 }] });
+  eq(amLayer.status, Status.LOCKED, 'ロック中にオートマウスレイヤーの番号は変えられない');
+  eq(c.call('PARAM_SET', { items: [{ id: ParamId.trackball_am_enabled, value: 0 }] }).status, Status.OK, 'オートマウスの入切は変えられる');
+  ok(PARAMS.filter((p) => p.lock).map((p) => p.name).join() === 'system_security_lock,trackball_mode,trackball_am_layer,trackpad_mode,trackpad_am_layer,stick_mode', 'ロックの下のパラメーターの一覧（定義）');
   c.sim.setLocked(false);
   eq(c.call('TABLE_RESET', { table: 1, index: 0 }).status, Status.OK, '外すと通る');
 }

@@ -318,6 +318,18 @@ static uint32_t now_ms(void *ctx) { return S(ctx)->now; }
 /* ロック（始めは外れている。conic_sim_set_locked で切り替える） */
 static bool is_unlocked(void *ctx) { return !S(ctx)->locked; }
 static void lock_touch(void *ctx) { S(ctx)->lock_touches++; }
+/* パラメーターの変化の通知（テストが回数と値を見る） */
+static void param_changed(void *ctx, uint16_t id, int32_t value) {
+    conic_sim *s = S(ctx);
+    s->param_notes++;
+    s->last_note_id = id;
+    s->last_note_value = value;
+}
+/* 実機と同じく HELLO で閉じる（テストと画面の撮影のため、conic_sim_set_locked で後から外せる） */
+static void lock_close(void *ctx) {
+    S(ctx)->lock_closes++;
+    S(ctx)->locked = true;
+}
 
 /* binding の検査（ZMK の behavior の引数の検査のまね）: 引数の無い behavior に引数を付けたら拒む */
 static int binding_validate(void *ctx, const conic_binding *b) {
@@ -351,6 +363,8 @@ static void setup_hal(conic_sim *s) {
     h->is_unlocked = is_unlocked;
     h->lock_touch = lock_touch;
     h->binding_validate = binding_validate;
+    h->lock_close = lock_close;
+    h->param_changed = param_changed;
     h->storage_read = st_read;
     h->storage_write = st_write;
     h->storage_delete = st_delete;

@@ -130,6 +130,7 @@ typedef struct conic_hal {
     bool (*is_unlocked)(void *ctx);                             /* ロックが外れているか */
     void (*lock_touch)(void *ctx);                              /* 外れている間に命令を受けるたびに呼ぶ（自動で閉じるまでを延ばす） */
     int (*binding_validate)(void *ctx, const conic_binding *b); /* 0 = よい。表と KM_SET の binding を通す */
+    void (*lock_close)(void *ctx);                              /* ロックを閉じる（HELLO を受けた時に呼ぶ。NULL = 何もしない） */
 } conic_hal;
 
 /* HAL の関数が返す負の値は -CONIC_ST_*（例: -CONIC_ST_PERIPHERAL_UNREACHABLE）。それ以外の負は INTERNAL にする。 */
@@ -293,6 +294,7 @@ typedef struct conic_core {
     bool load_dropped;     /* 起動の時に検査を通らず捨てた保存がある（版が違って全部捨てた時も） */
     bool storage_version_bad; /* 保存の形の版が違った: 保存を読まない。次の SAVE で古い物を消して版を書く */
     bool storage_version_written;
+    bool lock_param_changed; /* この頼みでロックの下のパラメーターが変わった（lock_touch のため） */
 } conic_core;
 
 typedef struct {

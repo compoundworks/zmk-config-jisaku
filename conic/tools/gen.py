@@ -102,6 +102,7 @@ def expand_params(schema):
                 "min": p["min"], "max": p["max"], "default": p["default"], "step": step,
                 "scale": p.get("scale", 1), "unit": p.get("unit", ""), "label": p.get("label", ""),
                 "enum": p.get("enum"), "device": group.get("device", "right"), "flags": flags,
+                "lock": bool(p.get("lock")),
             })
     params.sort(key=lambda x: x["id"])
     ids = [p["id"] for p in params]
@@ -276,7 +277,19 @@ def c_header(model):
     a("static inline bool conic_op_needs_unlock(uint8_t op) {")
     a("    switch (op) {")
     for c in s["commands"]:
-        if c.get("lock"):
+        if c.get("lock") is True:
+            a(f"    case CONIC_OP_{c['name']}:")
+    a("        return true;")
+    a("    default:")
+    a("        return false;")
+    a("    }")
+    a("}")
+    a("")
+    a("/* ロック中、保存していない「ロックの下の変更」がある時だけ止める命令（定義の \"lock\": \"dirty\"） */")
+    a("static inline bool conic_op_locked_when_dirty(uint8_t op) {")
+    a("    switch (op) {")
+    for c in s["commands"]:
+        if c.get("lock") == "dirty":
             a(f"    case CONIC_OP_{c['name']}:")
     a("        return true;")
     a("    default:")
@@ -390,7 +403,21 @@ def c_header(model):
     for p in model["params"]:
         a(f"    {{0x{p['id']:04X}, {PARAM_TYPE[p['type']]}, {p['flags']}, {p['min']}, {p['max']}, {p['default']}, {p['step']}}}, /* {p['name']} */")
     a("};")
+    a("#endif")
     a("")
+    a("/* ロックの下のパラメーター（定義の \"lock\": true）。ロック中は値を変えられない */")
+    a("static inline bool conic_param_needs_unlock(uint16_t id) {")
+    a("    switch (id) {")
+    for p in model["params"]:
+        if p["lock"]:
+            a(f"    case 0x{p['id']:04X}: /* {p['name']} */")
+    a("        return true;")
+    a("    default:")
+    a("        return false;")
+    a("    }")
+    a("}")
+    a("")
+    a("#ifdef CONIC_SCHEMA_DEFINE_TABLES")
     # 表の記述
     fdescs = []
     blob = bytearray()
@@ -503,7 +530,7 @@ def ts_schema(model):
     a("")
     a("export type FieldType = 'u8' | 'i8' | 'u16' | 'i16' | 'u32' | 'i32' | 'binding' | 'struct' | 'str8' | 'bytes' | 'bytes8' | 'list';")
     a("export interface PayloadField { name: string; type: FieldType; count?: 'u8'; len?: number; fields?: PayloadField[]; enum?: string; note?: string; bits?: Record<string, number>; bits_from?: string }")
-    a("export interface CommandDef { op: number; name: string; group: string; label: string; event?: boolean; lock?: boolean; req?: PayloadField[]; resp: PayloadField[]; note?: string }")
+    a("export interface CommandDef { op: number; name: string; group: string; label: string; event?: boolean; lock?: boolean | 'dirty'; req?: PayloadField[]; resp: PayloadField[]; note?: string }")
     cmds = []
     by_name = {c["name"]: c for c in s["commands"]}
     for c in s["commands"]:
@@ -513,11 +540,11 @@ def ts_schema(model):
         cmds.append(c)
     a(f"export const COMMANDS: CommandDef[] = {js(cmds)};")
     a("")
-    a("export interface ParamDef { id: number; name: string; group: string; groupId: number; item: number; itemName: string; type: 'int' | 'bool' | 'enum'; min: number; max: number; default: number; step: number; scale: number; unit: string; label: string; enum?: string | null; device: string; flags: number }")
+    a("export interface ParamDef { id: number; name: string; group: string; groupId: number; item: number; itemName: string; type: 'int' | 'bool' | 'enum'; min: number; max: number; default: number; step: number; scale: number; unit: string; label: string; enum?: string | null; device: string; flags: number; lock: boolean }")
     params = [{"id": p["id"], "name": p["name"], "group": p["group"], "groupId": p["group_id"], "item": p["item"],
                "itemName": p["item_name"], "type": p["type"], "min": p["min"], "max": p["max"], "default": p["default"],
                "step": p["step"], "scale": p["scale"], "unit": p["unit"], "label": p["label"], "enum": p["enum"],
-               "device": p["device"], "flags": p["flags"]} for p in model["params"]]
+               "device": p["device"], "flags": p["flags"], "lock": p["lock"]} for p in model["params"]]
     a(f"export const PARAMS: ParamDef[] = {js(params)};")
     a(f"export const ParamId = {js({p['name']: p['id'] for p in model['params']})} as const;")
     a("export type ParamName = keyof typeof ParamId;")
@@ -545,7 +572,7 @@ def readme_section(model):
     s = model["schema"]
     L = [README_START, "", f"定義のハッシュ `0x{model['hash']:08X}`・決まりの版 {s['protocol_version']}・"
          f"命令 {len(s['commands'])}・パラメーター {len(model['params'])}・表 {len(model['tables'])}", ""]
-    L += ["### 命令", "", "ロックの列が「要」の命令は、キーボードのロックが外れている時だけ受ける（ロック中は LOCKED）。", "",
+    L += ["### 命令", "", "ロックの列が「要」の命令は、キーボードのロックが外れている時だけ受ける（ロック中は LOCKED）。「変更あり」の命令は、ロック中に、ロックの下の物（キーの割り当て・レイヤー・表・ロックの下のパラメーター）に保存していない変更がある時だけ LOCKED。", "",
           "| 番号 | 名前 | 意味 | ロック | 頼み | 返事 |", "|---|---|---|---|---|---|"]
     by_name = {c["name"]: c for c in s["commands"]}
 
@@ -565,13 +592,14 @@ def readme_section(model):
         return ", ".join(out)
     for c in s["commands"]:
         req = "（知らせ）" if c.get("event") else fields(c.get("req", []))
-        lk = "要" if c.get("lock") else ""
+        lk = {True: "要", "dirty": "変更あり"}.get(c.get("lock"), "")
         L.append(f"| 0x{c['op']:02X} | {c['name']} | {c['label']} | {lk} | {req} | {fields(c.get('resp', []))} |")
     L += ["", "### status", "", " / ".join(f"{x['value']} {x['name']}" for x in s["status"]), ""]
-    L += ["### パラメーター", "", "| 番号 | 名前 | 意味 | 最小 | 最大 | 既定 | 単位 |", "|---|---|---|---|---|---|---|"]
+    L += ["### パラメーター", "", "ロックの列が「要」のパラメーターは、ロック中に値を変えられない（PARAM_SET・PARAM_RESET が LOCKED）。", "",
+          "| 番号 | 名前 | 意味 | ロック | 最小 | 最大 | 既定 | 単位 |", "|---|---|---|---|---|---|---|---|"]
     for p in model["params"]:
         unit = p["unit"] + (f"（刻み {p['step']}）" if p["step"] > 1 else "")
-        L.append(f"| 0x{p['id']:04X} | {p['name']} | {p['label']} | {p['min']} | {p['max']} | {p['default']} | {unit} |")
+        L.append(f"| 0x{p['id']:04X} | {p['name']} | {p['label']} | {'要' if p['lock'] else ''} | {p['min']} | {p['max']} | {p['default']} | {unit} |")
     L += ["", "### 表", "", "| 番号 | 名前 | 意味 | 件数 | 1件のバイト | 1件の並び（offset:名前 型） |", "|---|---|---|---|---|---|"]
     for t in model["tables"]:
         parts = []

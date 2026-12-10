@@ -72,6 +72,10 @@ typedef struct {
     conic_tick_out last_tick;
     bool locked;              /* ロック中か（始めは外れている） */
     uint32_t lock_touches;    /* lock_touch が呼ばれた数 */
+    uint32_t lock_closes;     /* lock_close が呼ばれた数（HELLO で閉じる） */
+    uint32_t param_notes;     /* param_changed が呼ばれた数 */
+    uint16_t last_note_id;    /* 最後に param_changed で届いた番号と値 */
+    int32_t last_note_value;
     int16_t km_set_fail_in;   /* テスト用: 0 でなければ、この回数目の km_set で失敗する */
 } conic_sim;
 

@@ -203,9 +203,9 @@
      "req": [{"name": "ids", "type": "list", "count": "u8", "fields": [{"name": "id", "type": "u16"}]}],
      "resp": [{"name": "count", "type": "u16"}]},
 
-    {"op": 32, "name": "SAVE", "group": "storage", "label": "キーボードに保存（変わった物だけ書く）",
+    {"op": 32, "name": "SAVE", "lock": "dirty", "group": "storage", "label": "キーボードに保存（変わった物だけ書く）",
      "req": [], "resp": [{"name": "written", "type": "u16"}]},
-    {"op": 33, "name": "DISCARD", "group": "storage", "label": "保存した時の状態へ戻す",
+    {"op": 33, "name": "DISCARD", "lock": "dirty", "group": "storage", "label": "保存した時の状態へ戻す",
      "req": [], "resp": [{"name": "restored", "type": "u16"}]},
     {"op": 34, "name": "FACTORY_RESET", "lock": true, "group": "storage", "label": "出荷時に戻す（範囲を選ぶ）",
      "req": [{"name": "scope", "type": "u32", "enum": "factory_scope", "note": "ビットの和"}], "resp": []},
@@ -304,7 +304,7 @@
 
     {"op": 96, "name": "REBOOT", "lock": true, "group": "device", "label": "再起動・書き込み待ち",
      "req": [{"name": "target", "type": "u8", "enum": "reboot_target"}, {"name": "mode", "type": "u8", "enum": "reboot_mode"}], "resp": []},
-    {"op": 97, "name": "BT_SELECT", "group": "device", "label": "Bluetooth のつなぎ先を選ぶ",
+    {"op": 97, "name": "BT_SELECT", "lock": true, "group": "device", "label": "Bluetooth のつなぎ先を選ぶ",
      "req": [{"name": "profile", "type": "u8"}], "resp": []},
     {"op": 98, "name": "BT_CLEAR", "lock": true, "group": "device", "label": "Bluetooth のつなぎ先を消す（0xFF = 全部）",
      "req": [{"name": "profile", "type": "u8"}], "resp": []},
@@ -315,7 +315,7 @@
                 {"name": "connected", "type": "u8"}, {"name": "bonded", "type": "u8"},
                 {"name": "addr0", "type": "u8"}, {"name": "addr1", "type": "u8"}, {"name": "addr2", "type": "u8"},
                 {"name": "addr3", "type": "u8"}, {"name": "addr4", "type": "u8"}, {"name": "addr5", "type": "u8"}]}]},
-    {"op": 100, "name": "OUTPUT_SELECT", "group": "device", "label": "出し先（USB／Bluetooth）",
+    {"op": 100, "name": "OUTPUT_SELECT", "lock": true, "group": "device", "label": "出し先（USB／Bluetooth）",
      "req": [{"name": "output", "type": "u8", "enum": "output"}], "resp": []}
   ],
 
@@ -347,11 +347,11 @@
       {"item": 38, "name": "inertia_glide", "type": "int", "min": 0, "max": 2, "default": 1, "label": "滑る長さ（0〜2）"},
       {"item": 39, "name": "aim_speed", "type": "int", "min": 50, "max": 1000, "default": 250, "scale": 1000, "unit": "permille", "label": "AIM の倍率"},
       {"item": 40, "name": "boost_speed", "type": "int", "min": 1000, "max": 8000, "default": 2000, "scale": 1000, "unit": "permille", "label": "速くするキーの倍率"},
-      {"item": 41, "name": "mode", "type": "enum", "enum": "pointer_mode", "min": 0, "max": 3, "default": 0, "label": "普段の使い道"}
+      {"item": 41, "name": "mode", "lock": true, "type": "enum", "enum": "pointer_mode", "min": 0, "max": 3, "default": 0, "label": "普段の使い道"}
     ],
     "automouse": [
       {"item": 48, "name": "am_enabled", "type": "bool", "default": 0, "label": "オートマウスレイヤー 入／切"},
-      {"item": 49, "name": "am_layer", "type": "int", "min": 0, "max": 11, "default": 7, "label": "入るレイヤー（id）"},
+      {"item": 49, "name": "am_layer", "lock": true, "type": "int", "min": 0, "max": 11, "default": 7, "label": "入るレイヤー（id）"},
       {"item": 50, "name": "am_timeout_ms", "type": "int", "min": 100, "max": 10000, "default": 700, "unit": "ms", "label": "止めてから戻るまで"},
       {"item": 51, "name": "am_prior_idle_ms", "type": "int", "min": 0, "max": 2000, "default": 0, "unit": "ms", "label": "打った直後は入らない"},
       {"item": 52, "name": "am_threshold", "type": "int", "min": 0, "max": 1000, "default": 0, "unit": "count", "label": "動かす量のしきい値"},
@@ -371,7 +371,7 @@
     {"id": 1, "name": "system", "label": "本体", "device": "both", "params": [
       {"item": 0, "name": "sleep_timeout_min", "type": "int", "min": 0, "max": 240, "default": 30, "unit": "min", "label": "スリープまでの時間（0 = しない）"},
       {"item": 1, "name": "idle_timeout_s", "type": "int", "min": 5, "max": 3600, "default": 30, "unit": "s", "label": "何もしないと省電力に入るまで"},
-      {"item": 2, "name": "security_lock", "type": "bool", "default": 1, "label": "ロックを使う（0 = 使わない。変えるのはロックが外れている時だけ）"}
+      {"item": 2, "name": "security_lock", "lock": true, "type": "bool", "default": 1, "label": "ロックを使う（0 = 使わない。変えるのはロックが外れている時だけ）"}
     ]},
     {"id": 2, "name": "typing", "label": "打ち方の既定", "device": "right", "params": [
       {"item": 0, "name": "tap_dance_term_ms", "type": "int", "min": 50, "max": 1000, "default": 200, "unit": "ms", "label": "2回押しの間"},

@@ -43,6 +43,8 @@ void conic_automouse_layer_removed(conic_core *c, uint8_t id);
 void conic_tables_layer_removed(conic_core *c, uint8_t id);
 /* ロックを使っているか（security_lock が 1 で、HAL に is_unlocked がある） */
 bool conic_lock_in_use(const conic_core *c);
+/* ロックの下の物（割り当て・レイヤー・表・ロックの下のパラメーター）に保存していない変更があるか */
+bool conic_lock_dirty(const conic_core *c);
 /* HAL の binding_validate に通す（CONIC_ST_*） */
 int conic_binding_check_hal(const conic_core *c, const conic_binding *b);
 
