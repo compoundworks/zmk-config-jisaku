@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Writes conic/zmk/tests/typing-* (keymap, conf, patterns, expected snapshot).
+Run: python3 conic/zmk/tests/gen_typing_tests.py  (the expected records are written by hand below,
+with the reason for each one next to the events).
+"""
+from pathlib import Path
+T = Path(__file__).resolve().parent
+COLS = 8
+
+def rc(pos): return divmod(pos, COLS)
+
+HDR = """/*
+ * {title}
+ * Run on Linux / GitHub Actions only (native_posix_64 does not build on macOS):
+ *   ZMK_EXTRA_MODULES=<zmk-config> ZMK_SRC_DIR=zmk/app zmk/app/run-test.sh conic/zmk/tests/{name}
+ * 8 x 8 mock matrix, position = row * 8 + column (the same numbers as config/jisaku.keymap).
+ */
+#include <dt-bindings/zmk/keys.h>
+#include <behaviors.dtsi>
+#include <dt-bindings/zmk/kscan_mock.h>
+"""
+
+def keymap(title, name, layers, events, includes="", nodes=""):
+    """events: (PRESS|RELEASE, position, ms to wait BEFORE this event)."""
+    out = [HDR.format(title=title, name=name), includes]
+    out.append("/ {")
+    if nodes:
+        out.append(nodes)
+    out.append("    keymap {\n        compatible = \"zmk,keymap\";\n")
+    for i, layer in enumerate(layers):
+        b = [layer.get(p, "&none") for p in range(64)]
+        out.append(f"        layer_{i} {{\n            bindings = <")
+        for r in range(8):
+            out.append("                " + " ".join(f"{x:<22}" for x in b[r*8:(r+1)*8]).rstrip())
+        out.append("            >;\n        };\n")
+    out.append("    };\n};\n")
+    # The lists above give each event's delay BEFORE it. The mock wants the delay AFTER each event
+    # (kscan_mock.c schedules the next event with the msec of the one it just sent; the first
+    # event's msec is also the wait before it). A leading &none press/release (position 63) gives
+    # 1 s for boot (and for the conic core to start) before the first real event.
+    full = [("PRESS", 63, 0), ("RELEASE", 63, 1000)] + list(events)
+    ev = []
+    for i, (kind, pos, _) in enumerate(full):
+        after = full[i + 1][2] if i + 1 < len(full) else 500
+        r, c = rc(pos)
+        ev.append(f"        ZMK_MOCK_{kind}({r},{c},{after})")
+    out.append("&kscan {\n    rows = <8>;\n    columns = <8>;\n    events = <\n" + "\n".join(ev) + "\n    >;\n};\n")
+    return "\n".join(out)
+
+def tap(pos, hold=30, before=300):
+    return [("PRESS", pos, before), ("RELEASE", pos, hold)]
+
+def line(st, code, imp=0):
+    return f"{st}: usage_page 0x07 keycode 0x{code:02X} implicit_mods 0x{imp:02X} explicit_mods 0x00"
+def tp(code, imp=0): return [line("pressed", code, imp), line("released", code, imp)]
+
+END = [("PRESS", 63, 500), ("RELEASE", 63, 500)]  # &none, lets a running macro finish
+PATTERNS = "s/.*hid_listener_keycode_//p\n"
+CONF_CONIC = """CONFIG_CONIC=y
+CONFIG_CONIC_CENTRAL=y
+CONFIG_CONIC_CORE=y
+CONFIG_CONIC_TYPING=y
+# no flash on native_posix: settings work in RAM only (the core still starts at the settings commit)
+CONFIG_SETTINGS=y
+CONFIG_SETTINGS_NONE=y
+"""
+
+# HID usage ids
+A,B,C,D,E,F,G,H,I,J,K = 0x04,0x05,0x06,0x07,0x08,0x09,0x0A,0x0B,0x0C,0x0D,0x0E
+X,Z = 0x1B, 0x1D
+N1,N2,N6,N7 = 0x1E,0x1F,0x23,0x24
+N9,N0 = 0x26,0x27
+ESC,DEL,LEFT,LBKT,RBKT,SQT = 0x29,0x4C,0x50,0x2F,0x30,0x34
+LSHFT,LGUI,LANG2 = 0xE1,0xE3,0x91
+
+def write(name, keymap_text, conf, snapshot):
+    d = T / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "native_posix_64.keymap").write_text(keymap_text)
+    if conf:
+        (d / "native_posix_64.conf").write_text(conf)
+    (d / "events.patterns").write_text(PATTERNS)
+    (d / "keycode_events.snapshot").write_text("\n".join(snapshot) + "\n")
+
+# ------------------------------------------------------------------ (a) defaults: ZMK vs conic
+base = {0: "&mt LGUI LANG2", 1: "&lt 1 N1", 6: "&kp N6", 14: "&kp A", 15: "&kp B", 16: "&kp C",
+        20: "&kp D", 21: "&kp E"}
+layer1 = {6: "&kp N7"}
+ev_a = []
+ev_a += [("PRESS", 20, 1000), ("PRESS", 21, 10), ("RELEASE", 20, 10), ("RELEASE", 21, 10)]   # ESC
+ev_a += [("PRESS", 15, 300), ("PRESS", 16, 10), ("RELEASE", 15, 10), ("RELEASE", 16, 10)]    # DEL
+ev_a += [("PRESS", 14, 300), ("PRESS", 15, 10), ("RELEASE", 14, 10), ("RELEASE", 15, 10)]    # LG(Z)
+ev_a += tap(20, hold=100)                                                                    # D (combo timeout)
+ev_a += tap(0, hold=100)                                                                     # mt tap
+ev_a += tap(0, hold=300)                                                                     # mt hold (timer)
+ev_a += [("PRESS", 0, 300), ("PRESS", 6, 50), ("RELEASE", 6, 50), ("RELEASE", 0, 50)]       # mt balanced interrupt
+ev_a += [("PRESS", 1, 300), ("PRESS", 6, 300), ("RELEASE", 6, 30), ("RELEASE", 1, 30)]      # lt hold -> layer 1
+ev_a += tap(1, hold=50)                                                                      # lt tap
+ev_a += tap(3, before=300) + tap(4, before=300) + tap(5, before=300)                         # macros
+ev_a += END
+snap_a = (tp(ESC) + tp(DEL) + tp(Z, 0x08) + tp(D) + tp(LANG2) + tp(LGUI)
+          + [line("pressed", LGUI), line("pressed", N6), line("released", N6), line("released", LGUI)]
+          + tp(N7) + tp(N1)
+          + tp(N9, 2) + tp(N0, 2) + tp(LEFT)
+          + tp(LBKT) + tp(RBKT) + tp(LEFT)
+          + tp(SQT, 2) + tp(SQT, 2) + tp(LEFT))
+
+zmk_nodes = """    macros {
+        m_paren: m_paren { compatible = "zmk,behavior-macro"; #binding-cells = <0>; bindings = <&kp LPAR &kp RPAR &kp LEFT>; };
+        m_square: m_square { compatible = "zmk,behavior-macro"; #binding-cells = <0>; bindings = <&kp LBKT &kp RBKT &kp LEFT>; };
+        m_dquote: m_dquote { compatible = "zmk,behavior-macro"; #binding-cells = <0>; bindings = <&kp DQT &kp DQT &kp LEFT>; };
+    };
+
+    combos {
+        compatible = "zmk,combos";
+        combo_esc { timeout-ms = <50>; key-positions = <20 21>; bindings = <&kp ESC>; };
+        combo_del { timeout-ms = <50>; key-positions = <15 16>; bindings = <&kp DEL>; };
+        combo_undo { timeout-ms = <50>; key-positions = <14 15>; bindings = <&kp LG(Z)>; };
+    };
+"""
+zmk_inc = """
+/* ZMK's own behaviors with the values config/jisaku.keymap had before conic (2026-12-10) */
+&lt {
+    tapping-term-ms = <200>;
+    quick-tap-ms = <150>;
+};
+
+&mt {
+    flavor = "balanced";
+    tapping-term-ms = <200>;
+    quick-tap-ms = <150>;
+};
+"""
+write("typing-default-zmk",
+      keymap("typing (a), ZMK side: the combos, macros, &mt, &lt config/jisaku.keymap had before conic. "
+             "Same events and expected record as typing-default-conic.",
+             "typing-default-zmk", [{**base, 3: "&m_paren", 4: "&m_square", 5: "&m_dquote"}, layer1],
+             ev_a, zmk_inc, zmk_nodes), None, snap_a)
+conic_inc = "#include <conic_typing.dtsi>\n"
+base_c = {**base, 0: "&conic_mod_tap LGUI LANG2", 1: "&conic_layer_tap 1 N1"}
+write("typing-default-conic",
+      keymap("typing (a), conic side: the same as typing-default-zmk, from the conic board defaults "
+             "(conic/zmk/gen/board_defaults_data.c = config/jisaku.keymap) and table 3's defaults.",
+             "typing-default-conic", [{**base_c, 3: "&conic_macro 0", 4: "&conic_macro 1", 5: "&conic_macro 2"}, layer1],
+             ev_a, conic_inc), CONF_CONIC, snap_a)
+
+# ------------------------------------------------------------------ (b) table changes take effect
+TEST_NODE = """    behaviors {
+        conic_test: conic_test {
+            compatible = "conic,behavior-test-table";
+            #binding-cells = <1>;
+        };
+    };
+"""
+CONF_TEST = CONF_CONIC + "CONFIG_CONIC_TYPING_TEST=y\n"
+def tk(n): return 48 + n  # &conic_test n at position 48 + n
+lb = {0: "&conic_mod_tap LGUI LANG2", 2: "&conic_mod_tap LSHFT N2", 3: "&conic_macro 5", 4: "&conic_tap_dance 0",
+      5: "&conic_mod_morph 0", 6: "&kp N6", 7: "&kp LSHFT", 8: "&kp Q", 9: "&kp W",
+      10: "&conic_macro 8", 20: "&kp D", 21: "&kp E"}
+for n in range(1, 12):
+    lb[tk(n)] = f"&conic_test {n}"
+Q, W = 0x14, 0x1A
+
+ev_b = [("PRESS", 63, 1000), ("RELEASE", 63, 10)]
+ev_b += tap(2, hold=300)                    # key 2 &mt: hold (200ms)
+ev_b += tap(tk(6))                          # table 4 #2 = 400
+ev_b += tap(2, hold=300)                    # now a tap
+ev_b += tap(0, hold=300)                    # &mt hold (200ms)
+ev_b += tap(tk(1))                          # table 3 #0 term 400
+ev_b += tap(0, hold=300)                    # now a tap
+ev_b += [("PRESS", 20, 300), ("PRESS", 21, 10), ("RELEASE", 20, 10), ("RELEASE", 21, 10)]  # ESC
+ev_b += tap(tk(2))                          # combo 0 = 8+9 -> X
+ev_b += [("PRESS", 20, 300), ("PRESS", 21, 10), ("RELEASE", 20, 10), ("RELEASE", 21, 10)]  # D E
+ev_b += [("PRESS", 8, 300), ("PRESS", 9, 10), ("RELEASE", 8, 10), ("RELEASE", 9, 10)]      # X
+ev_b += tap(tk(3))                          # tap dance 0 = A / B
+ev_b += tap(4, hold=50)                     # single -> A (by the timer)
+ev_b += [("PRESS", 4, 400), ("RELEASE", 4, 50), ("PRESS", 4, 50), ("RELEASE", 4, 50)]      # double -> B
+ev_b += tap(tk(4))                          # mod-morph 0 = C / Shift D
+ev_b += tap(5, before=400)                  # C
+ev_b += [("PRESS", 7, 300), ("PRESS", 5, 30), ("RELEASE", 5, 30), ("RELEASE", 7, 30)]      # Shift -> D
+ev_b += tap(tk(5))                          # macros 5 -> 6 -> 7
+ev_b += tap(3)                              # E F G
+ev_b += END
+snap_b = (tp(LSHFT) + tp(N2) + tp(LGUI) + tp(LANG2) + tp(ESC)
+          + [line("pressed", D), line("pressed", E), line("released", D), line("released", E)]
+          + tp(X) + tp(A) + tp(B) + tp(C)
+          + [line("pressed", LSHFT), line("pressed", D), line("released", D), line("released", LSHFT)]
+          + tp(E) + tp(F) + tp(G))
+write("typing-table-change",
+      keymap("typing (b): writing the tables at run time (&conic_test N = what the Conic app writes, "
+             "see src/typing_test.c) changes hold-tap times, combos, tap-dance, mod-morph and macro CALL.",
+             "typing-table-change", [lb], ev_b, conic_inc, TEST_NODE), CONF_TEST, snap_b)
+
+# ------------------------------------------------------------------ (c) table changes while held
+ev_c = [("PRESS", 63, 1000), ("RELEASE", 63, 10)]
+ev_c += tap(tk(4))                          # mod-morph 0 = C / Shift D
+ev_c += [("PRESS", 20, 300), ("PRESS", 21, 10)]                     # combo ESC held
+ev_c += [("PRESS", tk(7), 50), ("RELEASE", tk(7), 30)]              # combo 0 disabled while held
+ev_c += [("RELEASE", 20, 50), ("RELEASE", 21, 10)]                  # ESC released
+ev_c += tap(20, hold=100)                                           # now plain D
+ev_c += [("PRESS", 7, 300), ("PRESS", 5, 30)]                       # Shift + mod-morph -> D held
+ev_c += [("PRESS", tk(8), 50), ("RELEASE", tk(8), 30)]              # mod-morph 0 = H / I while held
+ev_c += [("RELEASE", 5, 50), ("RELEASE", 7, 30)]                    # D released
+ev_c += [("PRESS", 0, 300)]                                         # &mt held -> LGUI (200ms)
+ev_c += [("PRESS", tk(11), 300), ("RELEASE", tk(11), 30)]           # table 3 #0 changed while held
+ev_c += [("RELEASE", 0, 30)]                                        # LGUI released
+ev_c += tap(tk(9))                                                  # macro 8 = PRESS J, WAIT 300, RELEASE J
+ev_c += [("PRESS", 10, 300), ("RELEASE", 10, 20)]                   # J down
+ev_c += [("PRESS", tk(10), 80), ("RELEASE", tk(10), 30)]            # macro 8 rewritten while running
+ev_c += tap(10, before=500)                                         # macro 8 = TAP K
+ev_c += END
+snap_c = (tp(ESC) + tp(D)
+          + [line("pressed", LSHFT), line("pressed", D), line("released", D), line("released", LSHFT)]
+          + tp(LGUI) + tp(J) + tp(K))
+write("typing-change-while-held",
+      keymap("typing (c): changing the tables while a combo, a mod-morph, a hold-tap or a macro holds a "
+             "key never leaves the key down.",
+             "typing-change-while-held", [lb], ev_c, conic_inc, TEST_NODE), CONF_TEST, snap_c)
+print("ok")
