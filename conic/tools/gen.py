@@ -488,8 +488,8 @@ def ts_schema(model):
     a(f"export const Telemetry = {js({c['name']: 1 << c['bit'] for c in s['telemetry']})} as const;")
     a(f"export const ENUMS = {js(s['enums'])} as const;")
     a("")
-    a("export type FieldType = 'u8' | 'i8' | 'u16' | 'i16' | 'u32' | 'i32' | 'binding' | 'struct' | 'str8' | 'bytes' | 'list';")
-    a("export interface PayloadField { name: string; type: FieldType; count?: 'u8'; fields?: PayloadField[]; enum?: string; note?: string; bits?: Record<string, number>; bits_from?: string }")
+    a("export type FieldType = 'u8' | 'i8' | 'u16' | 'i16' | 'u32' | 'i32' | 'binding' | 'struct' | 'str8' | 'bytes' | 'bytes8' | 'list';")
+    a("export interface PayloadField { name: string; type: FieldType; count?: 'u8'; len?: number; fields?: PayloadField[]; enum?: string; note?: string; bits?: Record<string, number>; bits_from?: string }")
     a("export interface CommandDef { op: number; name: string; group: string; label: string; event?: boolean; req?: PayloadField[]; resp: PayloadField[]; note?: string }")
     cmds = []
     by_name = {c["name"]: c for c in s["commands"]}
@@ -546,7 +546,8 @@ def readme_section(model):
                 out.append(f"{f['name']}[u8 個]{{" + ", ".join(f"{x['name']} {x['type']}" for x in f["fields"]) + "}")
             else:
                 note = f"（{f['note']}）" if f.get("note") else ""
-                out.append(f"{f['name']} {f['type']}{note}")
+                ln = f"[{f['len']}]" if f.get("len") else ""
+                out.append(f"{f['name']} {f['type']}{ln}{note}")
         return ", ".join(out)
     for c in s["commands"]:
         req = "（知らせ）" if c.get("event") else fields(c.get("req", []))

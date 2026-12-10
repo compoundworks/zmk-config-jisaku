@@ -72,7 +72,9 @@ static int op_hello(conic_core *c, const conic_packet *p, size_t *n) {
     int bc = c->hal && c->hal->behavior_count ? c->hal->behavior_count(c->hal->ctx) : 0;
     conic_put_u16(o + 18, (uint16_t)(bc < 0 ? 0 : bc));
     conic_put_u16(o + 20, CONIC_MAX_PAYLOAD);
-    *n = 22;
+    memset(o + 22, 0, 8);
+    if (c->hal && c->hal->device_uid && c->hal->device_uid(c->hal->ctx, o + 22) < 0) memset(o + 22, 0, 8);
+    *n = 30;
     return CONIC_ST_OK;
 }
 
@@ -105,7 +107,7 @@ static int op_param_desc(conic_core *c, const conic_packet *p, size_t *n) {
     return CONIC_ST_OK;
 }
 
-static int op_param_get(conic_core *c, const conic_packet *p, size_t *n) {
+static int param_get(conic_core *c, const conic_packet *p, size_t *n, bool saved) {
     if (p->len < 1) return CONIC_ST_BAD_ARGS;
     uint8_t cnt = p->payload[0];
     if (cnt > MAX_LIST || p->len != 1 + 2u * cnt) return CONIC_ST_BAD_ARGS;
@@ -117,12 +119,15 @@ static int op_param_get(conic_core *c, const conic_packet *p, size_t *n) {
         int idx = conic_param_index(id);
         conic_put_u16(o + pos, id);
         o[pos + 2] = idx < 0 ? CONIC_ST_NOT_FOUND : CONIC_ST_OK;
-        conic_put_u32(o + pos + 3, idx < 0 ? 0 : (uint32_t)c->param_cur[idx]);
+        conic_put_u32(o + pos + 3, idx < 0 ? 0 : (uint32_t)(saved ? c->param_saved[idx] : c->param_cur[idx]));
         pos += 7;
     }
     *n = pos;
     return CONIC_ST_OK;
 }
+
+static int op_param_get(conic_core *c, const conic_packet *p, size_t *n) { return param_get(c, p, n, false); }
+static int op_param_get_saved(conic_core *c, const conic_packet *p, size_t *n) { return param_get(c, p, n, true); }
 
 static int op_param_get_range(conic_core *c, const conic_packet *p, size_t *n) {
     if (p->len != 4) return CONIC_ST_BAD_ARGS;
@@ -223,6 +228,27 @@ static int op_factory(conic_core *c, const conic_packet *p, size_t *n) {
     uint32_t scope = conic_get_u32(p->payload);
     if (scope == 0 || (scope & ~0xFu)) return CONIC_ST_OUT_OF_RANGE;
     return conic_factory_reset(c, scope);
+}
+
+#define UNSAVED_MAX ((CONIC_MAX_PAYLOAD - 5) / 4)
+
+static int op_unsaved_list(conic_core *c, const conic_packet *p, size_t *n) {
+    if (p->len != 2) return CONIC_ST_BAD_ARGS;
+    uint16_t start = conic_get_u16(p->payload), total = 0;
+    conic_unsaved_item items[UNSAVED_MAX];
+    uint16_t cnt = conic_unsaved_list(c, start, items, UNSAVED_MAX, &total);
+    if (start > total) return CONIC_ST_OUT_OF_RANGE;
+    uint8_t *o = c->resp;
+    conic_put_u16(o, total);
+    conic_put_u16(o + 2, (uint16_t)(start + cnt < total ? start + cnt : 0xFFFF));
+    o[4] = (uint8_t)cnt;
+    for (uint16_t i = 0; i < cnt; i++) {
+        o[5 + 4 * i] = items[i].kind;
+        o[6 + 4 * i] = items[i].table;
+        conic_put_u16(o + 7 + 4 * i, items[i].id);
+    }
+    *n = 5u + 4u * cnt;
+    return CONIC_ST_OK;
 }
 
 /* ---------------------------------------------------------------- 割り当て */
@@ -332,8 +358,10 @@ static int op_layer_set_name(conic_core *c, const conic_packet *p, size_t *n) {
     (void)n;
     if (!c->hal->layer_set_name) return CONIC_ST_UNSUPPORTED;
     if (p->len < 2 || p->len != 2u + p->payload[1]) return CONIC_ST_BAD_ARGS;
-    if (p->payload[0] >= layer_total(c)) return CONIC_ST_OUT_OF_RANGE;
-    return conic_hal_status(c->hal->layer_set_name(c->hal->ctx, p->payload[0], (const char *)p->payload + 2, p->payload[1]));
+    /* 頼みはレイヤーの id。HAL は並び順の index で受けるので直して呼ぶ */
+    int index = conic_layer_index_of(c, p->payload[0]);
+    if (index < 0) return CONIC_ST_NOT_FOUND;
+    return conic_hal_status(c->hal->layer_set_name(c->hal->ctx, (uint8_t)index, (const char *)p->payload + 2, p->payload[1]));
 }
 
 static int op_layer_move(conic_core *c, const conic_packet *p, size_t *n) {
@@ -415,6 +443,56 @@ static int op_table_get(conic_core *c, const conic_packet *p, size_t *n) {
     memcpy(c->resp + 3, data, (size_t)len);
     *n = 3u + (size_t)len;
     return CONIC_ST_OK;
+}
+
+static int op_table_get_saved(conic_core *c, const conic_packet *p, size_t *n) {
+    if (p->len != 3) return CONIC_ST_BAD_ARGS;
+    uint8_t table = p->payload[0];
+    uint16_t index = conic_get_u16(p->payload + 1);
+    const uint8_t *data;
+    int len = conic_table_get_saved(c, table, index, &data);
+    if (len < 0) return -len;
+    c->resp[0] = table;
+    conic_put_u16(c->resp + 1, index);
+    memcpy(c->resp + 3, data, (size_t)len);
+    *n = 3u + (size_t)len;
+    return CONIC_ST_OK;
+}
+
+static int op_table_get_range(conic_core *c, const conic_packet *p, size_t *n) {
+    if (p->len != 5) return CONIC_ST_BAD_ARGS;
+    uint8_t table = p->payload[0];
+    uint16_t start = conic_get_u16(p->payload + 1), count = conic_get_u16(p->payload + 3);
+    const conic_table_desc *t = conic_table_find(table);
+    if (!t) return CONIC_ST_NOT_FOUND;
+    if (start > t->count) return CONIC_ST_OUT_OF_RANGE;
+    uint8_t *o = c->resp;
+    size_t pos = 4;
+    uint16_t i = start, cnt = 0;
+    while (i < t->count && (count == 0 || cnt < count) && cnt < 255) {
+        const uint8_t *data;
+        int len = conic_table_get(c, table, i, &data);
+        if (len < 0) return -len;
+        if (conic_table_is_empty_entry(table, data, (size_t)len)) len = 0; /* 空の1件は長さ 0 で短く */
+        if (pos + 3 + (size_t)len > CONIC_MAX_PAYLOAD) break;
+        conic_put_u16(o + pos, i);
+        o[pos + 2] = (uint8_t)len;
+        if (len) memcpy(o + pos + 3, data, (size_t)len);
+        pos += 3u + (size_t)len;
+        i++;
+        cnt++;
+    }
+    o[0] = table;
+    conic_put_u16(o + 1, i < t->count ? i : 0xFFFF);
+    o[3] = (uint8_t)cnt;
+    *n = pos;
+    return CONIC_ST_OK;
+}
+
+static int op_table_reset(conic_core *c, const conic_packet *p, size_t *n) {
+    (void)n;
+    if (p->len != 3) return CONIC_ST_BAD_ARGS;
+    return conic_table_reset(c, p->payload[0], conic_get_u16(p->payload + 1));
 }
 
 static int op_table_set(conic_core *c, const conic_packet *p, size_t *n) {
@@ -512,6 +590,11 @@ static const struct {
     {CONIC_OP_PARAM_DESC, op_param_desc},
     {CONIC_OP_PARAM_GET, op_param_get},
     {CONIC_OP_PARAM_GET_RANGE, op_param_get_range},
+    {CONIC_OP_PARAM_GET_SAVED, op_param_get_saved},
+    {CONIC_OP_UNSAVED_LIST, op_unsaved_list},
+    {CONIC_OP_TABLE_GET_SAVED, op_table_get_saved},
+    {CONIC_OP_TABLE_GET_RANGE, op_table_get_range},
+    {CONIC_OP_TABLE_RESET, op_table_reset},
     {CONIC_OP_PARAM_SET, op_param_set},
     {CONIC_OP_PARAM_RESET, op_param_reset},
     {CONIC_OP_SAVE, op_save},
@@ -537,10 +620,21 @@ static const struct {
     {CONIC_OP_OUTPUT_SELECT, op_output_select},
 };
 
+void conic_forget_last_request(conic_core *c) { c->last_req.valid = false; }
+
 void conic_handle_packet(conic_core *c, const conic_packet *p) {
     if (p->kind != CONIC_KIND_REQUEST || !c->hal) return;
     if (p->len > CONIC_MAX_PAYLOAD) {
         conic_send(c, CONIC_KIND_RESPONSE, p->seq, p->op, CONIC_ST_BAD_ARGS, NULL, 0);
+        return;
+    }
+    /* 送り直し: 直前と同じ seq・op・中身なら実行せず、前の返事（resp に残っている）を送り直す。
+     * seq 0 は見ない。HELLO はいつも実行し、覚えを消す（つなぎ直した直後の偶然の一致を避ける） */
+    uint16_t crc = conic_crc16(p->payload, p->len);
+    if (p->op == CONIC_OP_HELLO) conic_forget_last_request(c);
+    if (p->seq != 0 && c->last_req.valid && c->last_req.seq == p->seq && c->last_req.op == p->op &&
+        c->last_req.req_crc == crc) {
+        conic_send(c, CONIC_KIND_RESPONSE, p->seq, p->op, c->last_req.status, c->resp, c->last_req.resp_len);
         return;
     }
     size_t n = 0;
@@ -554,5 +648,11 @@ void conic_handle_packet(conic_core *c, const conic_packet *p) {
     /* 失敗した時は payload を付けない。ただし PARAM_SET・PARAM_GET のように項目ごとの結果がある物は付ける */
     if (st != CONIC_ST_OK && p->op != CONIC_OP_PARAM_SET && p->op != CONIC_OP_PARAM_RESET && p->op != CONIC_OP_SAVE) n = 0;
     conic_send(c, CONIC_KIND_RESPONSE, p->seq, p->op, (uint8_t)st, c->resp, n);
+    c->last_req.valid = p->seq != 0;
+    c->last_req.seq = p->seq;
+    c->last_req.op = p->op;
+    c->last_req.status = (uint8_t)st;
+    c->last_req.req_crc = crc;
+    c->last_req.resp_len = (uint16_t)n;
     conic_status_poll(c);
 }

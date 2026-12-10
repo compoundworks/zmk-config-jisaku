@@ -5,7 +5,8 @@ TEST(hello_answers_versions) {
     conic_sim *s = t_sim();
     t_resp r;
     CHECK_EQ(t_request(s, CONIC_OP_HELLO, NULL, 0, &r), CONIC_ST_OK);
-    CHECK_EQ(r.len, 22);
+    CHECK_EQ(r.len, 30);
+    CHECK(!memcmp(r.data + 22, "CONICSIM", 8)); /* 機器ごとの番号 */
     CHECK_EQ(conic_get_u16(r.data), CONIC_PROTOCOL_VERSION);
     CHECK_EQ(conic_get_u32(r.data + 2), CONIC_SCHEMA_HASH);
     uint32_t caps = conic_get_u32(r.data + 9);
@@ -275,7 +276,7 @@ TEST(layers_info_name_move_add_remove) {
     b[0] = 8;
     CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_INFO, b, 1, NULL), CONIC_ST_OUT_OF_RANGE);
     /* 名前 */
-    b[0] = 3;
+    b[0] = 3; /* id 3 */
     b[1] = 4;
     memcpy(b + 2, "test", 4);
     CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_SET_NAME, b, 6, NULL), CONIC_ST_OK);
@@ -610,4 +611,232 @@ TEST(layer_remove_turns_off_automouse_pointing_at_it) {
     conic_sim_ball(s, 20, 0);
     CHECK(!conic_automouse_active(&s->core, 0));
     CHECK(!(s->layer_state & (1u << 7)));
+}
+
+/* ---------------------------------------------------------------- 3回目の足し分 */
+
+TEST(hello_device_uid_zero_without_hal) {
+    conic_sim *s = t_sim();
+    s->hal.device_uid = NULL;
+    t_resp r;
+    CHECK_EQ(t_request(s, CONIC_OP_HELLO, NULL, 0, &r), CONIC_ST_OK);
+    static const uint8_t zero[8];
+    CHECK(!memcmp(r.data + 22, zero, 8));
+}
+
+TEST(layer_set_name_uses_id) {
+    conic_sim *s = t_sim();
+    CHECK_EQ(layer_move(s, 1, 5), CONIC_ST_OK); /* id 1 を index 5 へ */
+    uint8_t b[8] = {1, 3, 'a', 'b', 'c'};
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_SET_NAME, b, 5, NULL), CONIC_ST_OK);
+    CHECK(!memcmp(s->km.names[1], "abc", 4));
+    t_resp r;
+    uint8_t q[1] = {5};
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_INFO, q, 1, &r), CONIC_ST_OK);
+    CHECK_EQ(r.data[3], 1);
+    CHECK(!memcmp(r.data + 5, "abc", 3));
+    b[0] = 9; /* 無い id */
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_SET_NAME, b, 5, NULL), CONIC_ST_NOT_FOUND);
+}
+
+TEST(same_seq_resends_previous_answer_without_running_again) {
+    conic_sim *s = t_sim();
+    t_resp r1, r2;
+    CHECK_EQ(t_request_seq(s, 40, CONIC_OP_KM_LAYER_ADD, NULL, 0, &r1), CONIC_ST_OK);
+    CHECK_EQ(s->km.count, 9);
+    CHECK_EQ(t_request_seq(s, 40, CONIC_OP_KM_LAYER_ADD, NULL, 0, &r2), CONIC_ST_OK);
+    CHECK_EQ(t_resp_count, 1);
+    CHECK_EQ(s->km.count, 9); /* 2回目は実行しない */
+    CHECK_EQ(r2.len, r1.len);
+    CHECK(!memcmp(r1.data, r2.data, r1.len));
+    /* 失敗の返事も同じ status で送り直す */
+    uint8_t rm[1] = {0};
+    CHECK_EQ(t_request_seq(s, 41, CONIC_OP_KM_LAYER_REMOVE, rm, 1, NULL), CONIC_ST_BUSY);
+    CHECK_EQ(t_request_seq(s, 41, CONIC_OP_KM_LAYER_REMOVE, rm, 1, NULL), CONIC_ST_BUSY);
+    /* seq が違えば実行する */
+    CHECK_EQ(t_request_seq(s, 42, CONIC_OP_KM_LAYER_ADD, NULL, 0, NULL), CONIC_ST_OK);
+    CHECK_EQ(s->km.count, 10);
+    /* 同じ seq でも中身が違えば実行する */
+    uint8_t mv[2] = {1, 2};
+    CHECK_EQ(t_request_seq(s, 43, CONIC_OP_KM_LAYER_MOVE, mv, 2, NULL), CONIC_ST_OK);
+    mv[1] = 3;
+    CHECK_EQ(t_request_seq(s, 43, CONIC_OP_KM_LAYER_MOVE, mv, 2, NULL), CONIC_ST_OK);
+    CHECK_EQ(s->km.order[3], 2);
+    /* seq 0 は見ない */
+    CHECK_EQ(t_request_seq(s, 0, CONIC_OP_KM_LAYER_ADD, NULL, 0, NULL), CONIC_ST_OK);
+    CHECK_EQ(t_request_seq(s, 0, CONIC_OP_KM_LAYER_ADD, NULL, 0, NULL), CONIC_ST_OK);
+    CHECK_EQ(s->km.count, 12);
+    /* HELLO で覚えを消す（つなぎ直した後に前と同じ seq が来ても実行する） */
+    uint8_t rm2[1] = {11};
+    CHECK_EQ(t_request_seq(s, 7, CONIC_OP_KM_LAYER_REMOVE, rm2, 1, NULL), CONIC_ST_OK);
+    CHECK_EQ(t_request_seq(s, 1, CONIC_OP_HELLO, NULL, 0, NULL), CONIC_ST_OK);
+    rm2[0] = 10;
+    CHECK_EQ(t_request_seq(s, 7, CONIC_OP_KM_LAYER_REMOVE, rm2, 1, NULL), CONIC_ST_OK);
+    CHECK_EQ(s->km.count, 10);
+    conic_forget_last_request(&s->core);
+    CHECK(!s->core.last_req.valid);
+}
+
+TEST(saved_values_and_unsaved_list) {
+    conic_sim *s = t_sim();
+    CHECK_EQ(t_param_set(s, CONIC_PID_TRACKBALL_CPI, 1600), CONIC_ST_OK);
+    CHECK_EQ(t_param_set(s, CONIC_PID_STICK_CURVE, 2000), CONIC_ST_OK);
+    uint8_t q[5] = {2};
+    t_put16(q + 1, CONIC_PID_TRACKBALL_CPI);
+    t_put16(q + 3, 0x7777);
+    t_resp r;
+    CHECK_EQ(t_request(s, CONIC_OP_PARAM_GET_SAVED, q, 5, &r), CONIC_ST_OK);
+    CHECK_EQ(r.data[0], 2);
+    CHECK_EQ(conic_get_u32(r.data + 4), 800);
+    CHECK_EQ(r.data[10], CONIC_ST_NOT_FOUND);
+    CHECK_EQ(conic_param_saved(&s->core, CONIC_PID_TRACKBALL_CPI), 800);
+    /* 表の1件 */
+    uint8_t kt[2] = {44, 1}; /* 300ms */
+    uint8_t b[8] = {CONIC_TABLE_KEY_TIMING, 5, 0, 44, 1};
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_SET, b, 5, NULL), CONIC_ST_OK);
+    /* 割り当て */
+    uint8_t w[13] = {0, 0, 1};
+    conic_binding kb = {CONIC_SIM_BEH_KP, 0x70004, 0};
+    conic_write_binding(w + 3, &kb);
+    CHECK_EQ(t_request(s, CONIC_OP_KM_SET, w, 13, NULL), CONIC_ST_OK);
+    uint8_t st[2] = {0, 0};
+    CHECK_EQ(t_request(s, CONIC_OP_UNSAVED_LIST, st, 2, &r), CONIC_ST_OK);
+    CHECK_EQ(conic_get_u16(r.data), 4);
+    CHECK_EQ(conic_get_u16(r.data + 2), 0xFFFF);
+    CHECK_EQ(r.data[4], 4);
+    CHECK_EQ(r.data[5], CONIC_UNSAVED_KIND_PARAM);
+    CHECK_EQ(conic_get_u16(r.data + 7), CONIC_PID_TRACKBALL_CPI);
+    CHECK_EQ(r.data[9], CONIC_UNSAVED_KIND_PARAM);
+    CHECK_EQ(conic_get_u16(r.data + 11), CONIC_PID_STICK_CURVE);
+    CHECK_EQ(r.data[13], CONIC_UNSAVED_KIND_TABLE);
+    CHECK_EQ(r.data[14], CONIC_TABLE_KEY_TIMING);
+    CHECK_EQ(conic_get_u16(r.data + 15), 5);
+    CHECK_EQ(r.data[17], CONIC_UNSAVED_KIND_KEYMAP);
+    t_put16(st, 3);
+    CHECK_EQ(t_request(s, CONIC_OP_UNSAVED_LIST, st, 2, &r), CONIC_ST_OK);
+    CHECK_EQ(r.data[4], 1);
+    CHECK_EQ(r.data[5], CONIC_UNSAVED_KIND_KEYMAP);
+    t_put16(st, 5);
+    CHECK_EQ(t_request(s, CONIC_OP_UNSAVED_LIST, st, 2, NULL), CONIC_ST_OUT_OF_RANGE);
+    /* 表の保存してある値: 保存が無ければ板の既定（0） */
+    uint8_t g[3] = {CONIC_TABLE_KEY_TIMING, 5, 0};
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_GET_SAVED, g, 3, &r), CONIC_ST_OK);
+    CHECK_EQ(r.len, 5);
+    CHECK_EQ(conic_get_u16(r.data + 3), 0);
+    /* 保存した後に書き換えると、保存してある値は保存から読む */
+    CHECK_EQ(t_request(s, CONIC_OP_SAVE, NULL, 0, NULL), CONIC_ST_OK);
+    q[0] = 1;
+    CHECK_EQ(t_request(s, CONIC_OP_PARAM_GET_SAVED, q, 3, &r), CONIC_ST_OK);
+    CHECK_EQ(conic_get_u32(r.data + 4), 1600);
+    b[3] = 88;
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_SET, b, 5, NULL), CONIC_ST_OK);
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_GET_SAVED, g, 3, &r), CONIC_ST_OK);
+    CHECK(!memcmp(r.data + 3, kt, 2));
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_GET, g, 3, &r), CONIC_ST_OK);
+    CHECK_EQ(r.data[3], 88);
+    /* 同じ値を書いても保存と違う事にはならない */
+    t_request(s, CONIC_OP_DISCARD, NULL, 0, NULL);
+    CHECK(!conic_has_unsaved(&s->core));
+    b[3] = 44;
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_SET, b, 5, NULL), CONIC_ST_OK);
+    CHECK(!conic_has_unsaved(&s->core));
+    g[0] = 99;
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_GET_SAVED, g, 3, NULL), CONIC_ST_NOT_FOUND);
+}
+
+TEST(table_get_range_pages_and_shortens_empty_entries) {
+    conic_sim *s = t_sim();
+    uint8_t q[5] = {CONIC_TABLE_COMBO, 0, 0, 0, 0};
+    t_resp r;
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_GET_RANGE, q, 5, &r), CONIC_ST_OK);
+    CHECK_EQ(r.data[0], CONIC_TABLE_COMBO);
+    /* 板の既定のコンボ 3 件は 28 バイト、残り 29 件は長さ 0: 4 + 3×31 + 29×3 = 184 */
+    CHECK_EQ(conic_get_u16(r.data + 1), 0xFFFF);
+    CHECK_EQ(r.data[3], 32);
+    CHECK_EQ(r.len, 184);
+    CHECK_EQ(conic_get_u16(r.data + 4), 0);
+    CHECK_EQ(r.data[6], 28);
+    const uint8_t *e;
+    conic_table_get(&s->core, CONIC_TABLE_COMBO, 0, &e);
+    CHECK(!memcmp(r.data + 7, e, 28));
+    CHECK_EQ(conic_get_u16(r.data + 4 + 3 * 31), 3);
+    CHECK_EQ(r.data[4 + 3 * 31 + 2], 0);
+    /* 件数を決める */
+    q[3] = 2;
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_GET_RANGE, q, 5, &r), CONIC_ST_OK);
+    CHECK_EQ(r.data[3], 2);
+    CHECK_EQ(conic_get_u16(r.data + 1), 2);
+    /* 大きい1件（マクロ 225 バイト）は1回に1件ずつ */
+    uint8_t m[CONIC_TABLE_MACRO_ENTRY_MAX];
+    memset(m, 0, sizeof(m));
+    m[4] = 20;
+    for (int i = 0; i < 20; i++) {
+        conic_binding kb = {CONIC_SIM_BEH_KP, 0x70004u + (uint32_t)i, 0};
+        conic_write_binding(m + 6 + 11 * i, &kb);
+    }
+    uint8_t b[3 + CONIC_TABLE_MACRO_ENTRY_MAX] = {CONIC_TABLE_MACRO, 10, 0};
+    memcpy(b + 3, m, sizeof(m));
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_SET, b, sizeof(b), NULL), CONIC_ST_OK);
+    b[1] = 11;
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_SET, b, sizeof(b), NULL), CONIC_ST_OK);
+    uint8_t q2[5] = {CONIC_TABLE_MACRO, 10, 0, 0, 0};
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_GET_RANGE, q2, 5, &r), CONIC_ST_OK);
+    CHECK_EQ(r.data[3], 1);
+    CHECK_EQ(conic_get_u16(r.data + 1), 11);
+    CHECK(r.len <= CONIC_MAX_PAYLOAD);
+    /* 異常 */
+    q2[1] = 33;
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_GET_RANGE, q2, 5, NULL), CONIC_ST_OUT_OF_RANGE);
+    q2[0] = 99;
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_GET_RANGE, q2, 5, NULL), CONIC_ST_NOT_FOUND);
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_GET_RANGE, q2, 4, NULL), CONIC_ST_BAD_ARGS);
+    /* 終わりの位置から読むと空 */
+    q2[0] = CONIC_TABLE_MACRO;
+    q2[1] = 32;
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_GET_RANGE, q2, 5, &r), CONIC_ST_OK);
+    CHECK_EQ(r.data[3], 0);
+    CHECK_EQ(conic_get_u16(r.data + 1), 0xFFFF);
+}
+
+TEST(table_reset_returns_board_default_and_clear_does_not) {
+    conic_sim *s = t_sim();
+    const uint8_t *e;
+    uint8_t before[CONIC_TABLE_COMBO_ENTRY_MAX];
+    conic_table_get(&s->core, CONIC_TABLE_COMBO, 1, &e);
+    memcpy(before, e, sizeof(before));
+    uint8_t b[3] = {CONIC_TABLE_COMBO, 1, 0};
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_CLEAR, b, 3, NULL), CONIC_ST_OK);
+    int len = conic_table_get(&s->core, CONIC_TABLE_COMBO, 1, &e);
+    CHECK(conic_table_is_empty_entry(CONIC_TABLE_COMBO, e, (size_t)len));
+    CHECK(conic_has_unsaved(&s->core));
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_RESET, b, 3, NULL), CONIC_ST_OK);
+    conic_table_get(&s->core, CONIC_TABLE_COMBO, 1, &e);
+    CHECK(!memcmp(e, before, sizeof(before)));
+    /* 表を全部 */
+    uint8_t all[3] = {CONIC_TABLE_COMBO, 0xFF, 0xFF};
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_CLEAR, all, 3, NULL), CONIC_ST_OK);
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_RESET, all, 3, NULL), CONIC_ST_OK);
+    conic_table_get(&s->core, CONIC_TABLE_COMBO, 1, &e);
+    CHECK(!memcmp(e, before, sizeof(before)));
+    /* 表7 の既定（トラックボール × id 6 = スクロール）も戻る */
+    uint8_t d[3] = {CONIC_TABLE_DEVICE_LAYER, 6, 0};
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_CLEAR, d, 3, NULL), CONIC_ST_OK);
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_RESET, d, 3, NULL), CONIC_ST_OK);
+    conic_table_get(&s->core, CONIC_TABLE_DEVICE_LAYER, 6, &e);
+    CHECK_EQ(e[0], CONIC_LAYER_MODE_SCROLL);
+    b[1] = 40;
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_RESET, b, 3, NULL), CONIC_ST_OUT_OF_RANGE);
+}
+
+TEST(ev_log_uses_hal_time) {
+    conic_sim *s = t_sim();
+    uint8_t m[6] = {0};
+    t_put32(m, CONIC_TELEM_LOG);
+    CHECK_EQ(t_request(s, CONIC_OP_TELEMETRY_SET, m, 6, NULL), CONIC_ST_OK);
+    s->now = 12345; /* 芯の中の時刻（c->now）は進めない */
+    t_clear_events();
+    conic_log(&s->core, CONIC_LOG_LEVEL_INFO, "hi");
+    t_drain(s);
+    CHECK_EQ(t_count_events(CONIC_OP_EV_LOG), 1);
+    CHECK_EQ(conic_get_u32(t_events[0].data), 12345);
 }

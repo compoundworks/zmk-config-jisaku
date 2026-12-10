@@ -50,6 +50,9 @@ extern int t_event_count;
 
 conic_sim *t_sim(void); /* 初めの状態の練習の相手（毎回作り直す） */
 int t_request(conic_sim *s, uint8_t op, const uint8_t *payload, size_t len, t_resp *r);
+/* seq を決めて頼む（送り直しのテスト） */
+int t_request_seq(conic_sim *s, uint8_t seq, uint8_t op, const uint8_t *payload, size_t len, t_resp *r);
+extern int t_resp_count;
 void t_drain(conic_sim *s);           /* 送り出された知らせを t_events に溜める */
 void t_clear_events(void);
 int t_count_events(uint8_t op);

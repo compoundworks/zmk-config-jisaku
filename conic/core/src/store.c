@@ -244,7 +244,9 @@ static void table_put(conic_core *c, const conic_table_desc *t, uint16_t index, 
     c->table_len[t->entry_base + index] = (uint16_t)len;
 }
 
-static void table_default_entry(conic_core *c, const conic_table_desc *t, uint16_t index) {
+/* 板の既定の1件（無ければ定義の既定）の中身 */
+static void default_entry_src(const conic_core *c, const conic_table_desc *t, uint16_t index, const uint8_t **out,
+                              size_t *out_len) {
     const uint8_t *data = conic_table_blob + t->template_offset;
     size_t len = t->template_len;
     for (int i = 0; i < CONIC_TABLE_DEFAULT_COUNT; i++) {
@@ -262,16 +264,30 @@ static void table_default_entry(conic_core *c, const conic_table_desc *t, uint16
             }
         }
     }
+    *out = data;
+    *out_len = len;
+}
+
+static void table_default_entry(conic_core *c, const conic_table_desc *t, uint16_t index) {
+    const uint8_t *data;
+    size_t len;
+    default_entry_src(c, t, index, &data, &len);
     table_put(c, t, index, data, len);
+}
+
+/* 書いて「変わった」の印を付ける。保存と同じ（印なし）で中身も同じなら、印を付けない */
+static void table_write(conic_core *c, const conic_table_desc *t, uint16_t index, const uint8_t *data, size_t len) {
+    uint32_t n = t->entry_base + index;
+    if (!dirty_get(c, n) && c->table_len[n] == len && memcmp(entry_ptr(c, t, index), data, len) == 0) return;
+    table_put(c, t, index, data, len);
+    dirty_set(c, n, true);
+    if (c->hal && c->hal->table_changed) c->hal->table_changed(c->hal->ctx, t->id, index);
 }
 
 int conic_table_set(conic_core *c, uint8_t table, uint16_t index, const uint8_t *data, size_t len) {
     int st = conic_table_validate(c, table, index, data, len);
     if (st) return st;
-    const conic_table_desc *t = conic_table_find(table);
-    table_put(c, t, index, data, len);
-    dirty_set(c, t->entry_base + index, true);
-    if (c->hal && c->hal->table_changed) c->hal->table_changed(c->hal->ctx, table, index);
+    table_write(c, conic_table_find(table), index, data, len);
     return CONIC_ST_OK;
 }
 
@@ -286,9 +302,28 @@ int conic_table_clear(conic_core *c, uint8_t table, uint16_t index) {
     for (uint16_t i = first; i <= last; i++) {
         /* 空 = 1件の既定の形（表の定義の既定）。板の既定は入れない */
         memcpy(empty_entry, conic_table_blob + t->template_offset, t->template_len);
-        table_put(c, t, i, empty_entry, t->template_len);
-        dirty_set(c, t->entry_base + i, true);
-        if (c->hal && c->hal->table_changed) c->hal->table_changed(c->hal->ctx, table, i);
+        table_write(c, t, i, empty_entry, t->template_len);
+    }
+    return CONIC_ST_OK;
+}
+
+bool conic_table_is_empty_entry(uint8_t table, const uint8_t *data, size_t len) {
+    const conic_table_desc *t = conic_table_find(table);
+    return t && len == t->template_len && memcmp(data, conic_table_blob + t->template_offset, len) == 0;
+}
+
+int conic_table_reset(conic_core *c, uint8_t table, uint16_t index) {
+    const conic_table_desc *t = conic_table_find(table);
+    if (!t) return CONIC_ST_NOT_FOUND;
+    if (index != 0xFFFF && index >= t->count) return CONIC_ST_OUT_OF_RANGE;
+    uint16_t first = index == 0xFFFF ? 0 : index;
+    uint16_t last = index == 0xFFFF ? (uint16_t)(t->count - 1) : index;
+    for (uint16_t i = first; i <= last; i++) {
+        const uint8_t *data;
+        size_t len;
+        default_entry_src(c, t, i, &data, &len);
+        memcpy(empty_entry, data, len); /* 板の既定は呼んだ側の物なので写してから書く */
+        table_write(c, t, i, empty_entry, len);
     }
     return CONIC_ST_OK;
 }
@@ -433,6 +468,58 @@ bool conic_storage_put(conic_core *c, uint32_t key, const uint8_t *data, size_t 
 }
 
 static uint8_t load_buf[CONIC_MAX_PAYLOAD];
+static bool km_unsaved(const conic_core *c);
+
+int conic_table_get_saved(conic_core *c, uint8_t table, uint16_t index, const uint8_t **data) {
+    const conic_table_desc *t = conic_table_find(table);
+    if (!t) return -CONIC_ST_NOT_FOUND;
+    if (index >= t->count) return -CONIC_ST_OUT_OF_RANGE;
+    /* 印が無ければ今の中身が保存と同じ（保存を読まずに済む） */
+    if (!dirty_get(c, t->entry_base + index)) return conic_table_get(c, table, index, data);
+    int len = -1;
+    if (c->hal && c->hal->storage_read)
+        len = c->hal->storage_read(c->hal->ctx, CONIC_STORAGE_KEY_TABLE(t->id, index), load_buf, sizeof(load_buf));
+    if (len > 0 && conic_table_validate(c, table, index, load_buf, (size_t)len) == CONIC_ST_OK) {
+        *data = load_buf;
+        return len;
+    }
+    size_t dlen;
+    default_entry_src(c, t, index, data, &dlen);
+    return (int)dlen;
+}
+
+int32_t conic_param_saved(const conic_core *c, uint16_t id) {
+    int i = conic_param_index(id);
+    return i < 0 ? 0 : c->param_saved[i];
+}
+
+uint16_t conic_unsaved_list(const conic_core *c, uint16_t start, conic_unsaved_item *out, uint16_t cap,
+                            uint16_t *total) {
+    uint16_t k = 0, n = 0;
+#define CONIC_UNSAVED_PUT(kd, tb, ident)                                                                \
+    do {                                                                                              \
+        if (k >= start && n < cap) {                                                                  \
+            out[n].kind = (kd);                                                                       \
+            out[n].table = (tb);                                                                      \
+            out[n].id = (ident);                                                                      \
+            n++;                                                                                      \
+        }                                                                                             \
+        k++;                                                                                          \
+    } while (0)
+    for (int i = 0; i < CONIC_PARAM_COUNT; i++) {
+        if (c->param_cur[i] != c->param_saved[i]) CONIC_UNSAVED_PUT(CONIC_UNSAVED_KIND_PARAM, 0, conic_param_descs[i].id);
+    }
+    for (int ti = 0; ti < CONIC_TABLE_COUNT; ti++) {
+        const conic_table_desc *t = &conic_table_descs[ti];
+        for (uint16_t i = 0; i < t->count; i++) {
+            if (dirty_get(c, t->entry_base + i)) CONIC_UNSAVED_PUT(CONIC_UNSAVED_KIND_TABLE, t->id, i);
+        }
+    }
+    if (km_unsaved(c)) CONIC_UNSAVED_PUT(CONIC_UNSAVED_KIND_KEYMAP, 0, 0);
+#undef CONIC_UNSAVED_PUT
+    if (total) *total = k;
+    return n;
+}
 
 void conic_load(conic_core *c) {
     if (!c->hal || !c->hal->storage_read) return;

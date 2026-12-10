@@ -189,6 +189,15 @@ function writeFields(w: Writer, fields: PayloadField[], obj: Record<string, unkn
     } else if (f.type === 'str8') {
       const b = utf8e.encode(String(v ?? ''));
       w.u8(b.length); w.raw(b);
+    } else if (f.type === 'bytes8') {
+      const b = (v as Uint8Array) ?? new Uint8Array(0);
+      if (b.length > 255) throw new RangeError(`${f.name}: 255 バイトまで`);
+      w.u8(b.length); w.raw(b);
+    } else if (f.type === 'bytes' && f.len !== undefined) {
+      const b = (v as Uint8Array) ?? new Uint8Array(0);
+      const fixed = new Uint8Array(f.len);
+      fixed.set(b.subarray(0, f.len));
+      w.raw(fixed);
     } else if (f.type === 'bytes') {
       w.raw((v as Uint8Array) ?? new Uint8Array(0));
     } else writeScalar(w, f.type, v);
@@ -209,6 +218,12 @@ function readFields(r: Reader, fields: PayloadField[]): Record<string, unknown> 
     } else if (f.type === 'str8') {
       const n = r.u8(); r.need(n);
       o[f.name] = utf8d.decode(r.data.slice(r.pos, r.pos + n)); r.pos += n;
+    } else if (f.type === 'bytes8') {
+      const n = r.u8(); r.need(n);
+      o[f.name] = r.data.slice(r.pos, r.pos + n); r.pos += n;
+    } else if (f.type === 'bytes' && f.len !== undefined) {
+      r.need(f.len);
+      o[f.name] = r.data.slice(r.pos, r.pos + f.len); r.pos += f.len;
     } else if (f.type === 'bytes') {
       o[f.name] = r.rest();
     } else o[f.name] = readScalar(r, f.type);
@@ -310,4 +325,14 @@ export function decodeEntry(table: number | string, data: Uint8Array): Record<st
   const out: Record<string, unknown> = {};
   decodeFieldsAt(data, 0, t.fields, out);
   return out;
+}
+
+/** 定義の空の1件（TABLE_CLEAR の後の中身・TABLE_GET_RANGE で長さ 0 の時の中身） */
+export function emptyEntry(table: number | string): Uint8Array {
+  return encodeEntry(table, {});
+}
+
+/** TABLE_GET_RANGE の1件の data を中身に直す（長さ 0 = 定義の空の1件） */
+export function rangeEntryData(table: number | string, data: Uint8Array): Uint8Array {
+  return data.length === 0 ? emptyEntry(table) : data;
 }

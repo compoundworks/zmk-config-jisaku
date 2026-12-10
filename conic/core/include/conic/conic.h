@@ -118,6 +118,10 @@ typedef struct conic_hal {
     /* 変わった事の知らせ（ZMK の側で効かせる: CPI・スリープの時間・表の中身など） */
     void (*param_changed)(void *ctx, uint16_t id, int32_t value);
     void (*table_changed)(void *ctx, uint8_t table, uint16_t index);
+
+    /* ここから下は後から足した物（並びの最後に足す） */
+    /* 機器ごとの番号 8 バイト（nRF52840 なら FICR の DEVICEID）。HELLO で答える。NULL なら全部 0 */
+    int (*device_uid)(void *ctx, uint8_t out[8]);
 } conic_hal;
 
 /* HAL の関数が返す負の値は -CONIC_ST_*（例: -CONIC_ST_PERIPHERAL_UNREACHABLE）。それ以外の負は INTERNAL にする。 */
@@ -258,7 +262,16 @@ typedef struct conic_core {
     /* レイヤーの並び順の写し（index → id・0 = 一番下）。conic_on_layer_order_changed で作り直す */
     uint8_t layer_order[CONIC_LAYER_CAPACITY];
     uint8_t layer_order_count;
+
+    /* 直前の頼み（同じ seq が続けて来たら、実行せずに前の返事を送り直す。返事の中身は resp に残っている） */
+    struct { bool valid; uint8_t seq, op, status; uint16_t req_crc, resp_len; } last_req;
 } conic_core;
+
+typedef struct {
+    uint8_t kind;   /* CONIC_UNSAVED_KIND_* */
+    uint8_t table;  /* 表の1件の時の表の番号 */
+    uint16_t id;    /* パラメーターの番号／表の位置／割り当ては 0 */
+} conic_unsaved_item;
 
 /* ---------------------------------------------------------------- 始める・通信 */
 
@@ -271,6 +284,8 @@ bool conic_storage_put(conic_core *c, uint32_t key, const uint8_t *data, size_t 
 void conic_rx(conic_core *c, const uint8_t *data, size_t len);
 /* 1つの packet を処理する（テストと、枠を自分で外す通信路のため） */
 void conic_handle_packet(conic_core *c, const conic_packet *p);
+/* 直前の頼みの覚えを消す（通信路をつなぎ直した時に、ZMK につなぐ人が呼ぶ。HELLO でも消える） */
+void conic_forget_last_request(conic_core *c);
 
 /* ---------------------------------------------------------------- パラメーター */
 
@@ -280,6 +295,9 @@ int conic_param_set(conic_core *c, uint16_t id, int32_t value); /* CONIC_ST_* */
 bool conic_param_check(uint16_t id, int32_t value);
 bool conic_subscribe(conic_core *c, conic_param_listener fn, void *ctx);
 bool conic_has_unsaved(const conic_core *c);
+int32_t conic_param_saved(const conic_core *c, uint16_t id);   /* 保存してある値（無ければ既定）。無い番号は 0 */
+/* 保存と違う項目を start 番目から cap 件まで out に入れる。返すのは入れた数。total に全部の数 */
+uint16_t conic_unsaved_list(const conic_core *c, uint16_t start, conic_unsaved_item *out, uint16_t cap, uint16_t *total);
 uint16_t conic_unsaved_count(const conic_core *c);
 int conic_save(conic_core *c, uint16_t *written);
 int conic_discard(conic_core *c, uint16_t *restored);
@@ -292,7 +310,11 @@ const conic_table_desc *conic_table_find(uint8_t table);
 int conic_table_get(const conic_core *c, uint8_t table, uint16_t index, const uint8_t **data);
 int conic_table_set(conic_core *c, uint8_t table, uint16_t index, const uint8_t *data, size_t len); /* CONIC_ST_* */
 int conic_table_validate(const conic_core *c, uint8_t table, uint16_t index, const uint8_t *data, size_t len);
-int conic_table_clear(conic_core *c, uint8_t table, uint16_t index); /* 0xFFFF = 全部 */
+int conic_table_clear(conic_core *c, uint8_t table, uint16_t index); /* 定義の空の1件にする。0xFFFF = 全部 */
+int conic_table_reset(conic_core *c, uint8_t table, uint16_t index); /* 板の既定に戻す。0xFFFF = 全部 */
+/* 保存してある1件（無ければ板の既定）。長さを返す（負 = -CONIC_ST_*）。保存を読む時は芯の中の一時の置き場を指す */
+int conic_table_get_saved(conic_core *c, uint8_t table, uint16_t index, const uint8_t **data);
+bool conic_table_is_empty_entry(uint8_t table, const uint8_t *data, size_t len); /* 定義の空の1件と同じか */
 conic_binding conic_read_binding(const uint8_t *p);
 void conic_write_binding(uint8_t *p, const conic_binding *b);
 /* スティックのキー入力の割り当て（表8）。layer はレイヤーの id。空なら false */

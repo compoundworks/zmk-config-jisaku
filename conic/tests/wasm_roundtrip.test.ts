@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { ConicSim } from '../gen/ts/sim.ts';
-import { FrameReader, request, decodePayload, encodeEntry, decodeEntry, commandDef } from '../gen/ts/codec.ts';
+import { FrameReader, request, decodePayload, encodeEntry, decodeEntry, commandDef, emptyEntry, rangeEntryData } from '../gen/ts/codec.ts';
 import type { Packet, Binding } from '../gen/ts/codec.ts';
 import { SCHEMA_HASH, PARAMS, TABLES, ParamId, TableId, Status, Kind, Op, Telemetry, COMMANDS } from '../gen/ts/conic_schema.ts';
 
@@ -57,6 +57,7 @@ eq(hello.schema_hash, SCHEMA_HASH, 'HELLO の定義のハッシュが TypeScript
 eq(hello.param_count, PARAMS.length, 'パラメーターの数');
 eq(hello.table_count, TABLES.length, '表の数');
 eq(hello.key_count, 62, 'キーの数');
+eq(new TextDecoder().decode(hello.device_uid as Uint8Array), 'CONICSIM', '機器ごとの番号（8 バイト）');
 const status = c.must('STATUS_GET');
 eq(status.battery_right, 80, '右の電池');
 eq(status.battery_left, 65, '左の電池');
@@ -143,7 +144,7 @@ eq(c.call('KM_SET', { layer: 1, start: 3, bindings: [{ behavior: 0, param1: 0x70
 eq((c.must('KM_GET', { layer: 1, start: 3, count: 1 }).bindings as Binding[])[0].param1, 0x7001e, 'KM_SET を読み戻す');
 const li = c.must('KM_LAYER_INFO', { index: 0 });
 eq(li.name, '基本（大西配列）', 'レイヤーの名前（UTF-8）');
-eq(c.call('KM_LAYER_SET_NAME', { index: 4, name: 'アプリ' }).status, Status.OK, 'レイヤーの名前を書く');
+eq(c.call('KM_LAYER_SET_NAME', { id: 4, name: 'アプリ' }).status, Status.OK, 'レイヤーの名前を書く');
 eq(c.must('KM_LAYER_INFO', { index: 4 }).name, 'アプリ', 'レイヤーの名前を読み戻す');
 const added = c.must('KM_LAYER_ADD');
 eq([added.index, added.id], [8, 8], 'レイヤーを足す（index と id）');
@@ -170,6 +171,50 @@ eq(c.call('TABLE_SET', { table: TableId.macro, index: 6, data: encodeEntry('macr
 const loopMacro = { wait_ms: 15, tap_ms: 30, step_count: 1, steps: [{ kind: 4, binding: { behavior: 0xffff, param1: 6, param2: 0 } }] };
 eq(c.call('TABLE_SET', { table: TableId.macro, index: 5, data: encodeEntry('macro', loopMacro) }).status, Status.BAD_ARGS, '5 → 6 は輪なので拒む');
 c.must('TABLE_CLEAR', { table: TableId.macro, index: 6 });
+
+// ---- 保存と違う物・保存してある値
+const unsaved = c.must('UNSAVED_LIST', { start: 0 });
+const items = unsaved.items as { kind: number; table: number; id: number }[];
+eq(unsaved.total, items.length, '一覧は1回に入る');
+ok(items.some((x) => x.kind === 1 && x.id === ParamId.trackball_cpi), '一覧に CPI');
+ok(items.some((x) => x.kind === 2 && x.table === TableId.macro && x.id === 5), '一覧にマクロ5');
+ok(items.some((x) => x.kind === 3), '一覧に割り当て');
+eq((c.must('PARAM_GET_SAVED', { ids: [ParamId.trackball_cpi] }).items as { value: number }[])[0].value, 800, '保存してある CPI は 800');
+const savedMacro = c.must('TABLE_GET_SAVED', { table: TableId.macro, index: 5 }).data as Uint8Array;
+ok(savedMacro.length >= 5, '保存してあるマクロ5（板の既定）');
+
+// ---- 表をまとめて読む: TABLE_GET と同じ中身になる
+for (const t of TABLES) {
+  for (let start = 0; start !== 0xffff;) {
+    const rg = c.must('TABLE_GET_RANGE', { table: t.id, start, count: 0 });
+    const ents = rg.entries as { index: number; data: Uint8Array }[];
+    ok(ents.length > 0 || rg.next === 0xffff, `${t.name} は進む`);
+    for (const en of ents) {
+      const one = c.must('TABLE_GET', { table: t.id, index: en.index }).data as Uint8Array;
+      eq(Array.from(rangeEntryData(t.id, en.data)), Array.from(one), `${t.name}[${en.index}] がまとめて読んでも同じ`);
+    }
+    start = rg.next as number;
+  }
+}
+eq(Array.from(emptyEntry('combo')).length, 28, '空のコンボは 28 バイト');
+
+// ---- 板の既定に戻す
+c.must('TABLE_CLEAR', { table: TableId.combo, index: 0 });
+eq(Array.from(c.must('TABLE_GET', { table: TableId.combo, index: 0 }).data as Uint8Array), Array.from(emptyEntry('combo')), 'TABLE_CLEAR は定義の空');
+c.must('TABLE_RESET', { table: TableId.combo, index: 0 });
+eq((decodeEntry('combo', c.must('TABLE_GET', { table: TableId.combo, index: 0 }).data as Uint8Array).flags as number) & 1, 1, 'TABLE_RESET で板の既定のコンボに戻る');
+
+// ---- 同じ seq の送り直しは2回効かない
+const countBefore = c.must('KM_LAYER_INFO', { index: 0 }).count as number;
+const answers: Packet[] = [];
+const off = c.sim.onBytes((b) => { for (const p of new FrameReader().push(b)) if (p.op === Op.KM_LAYER_ADD) answers.push(p); });
+c.sim.send(request('KM_LAYER_ADD', 200, {}));
+c.sim.send(request('KM_LAYER_ADD', 200, {}));
+off();
+eq(answers.length, 2, '送り直しにも答える');
+eq(Array.from(answers[1].payload), Array.from(answers[0].payload), '同じ返事');
+eq(c.must('KM_LAYER_INFO', { index: 0 }).count, countBefore + 1, 'レイヤーは1枚だけ増えた');
+eq(c.call('KM_LAYER_REMOVE', { index: countBefore }).status, Status.OK, '足した分を消す');
 
 // ---- 保存 → 書き出し → 新しい相手に入れる
 eq(c.must('STATUS_GET').unsaved_count as number > 0, true, '保存していない変更がある');

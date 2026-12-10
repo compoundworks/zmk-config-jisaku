@@ -100,7 +100,7 @@ void conic_log(conic_core *c, uint8_t level, const char *text) {
     uint8_t b[CONIC_MAX_PAYLOAD];
     size_t n = text ? strlen(text) : 0;
     if (n > CONIC_MAX_PAYLOAD - 5) n = CONIC_MAX_PAYLOAD - 5;
-    conic_put_u32(b, c->now);
+    conic_put_u32(b, c->hal && c->hal->now_ms ? c->hal->now_ms(c->hal->ctx) : c->now); /* HAL の時刻 */
     b[4] = level;
     if (n) memcpy(b + 5, text, n);
     conic_send_event(c, CONIC_OP_EV_LOG, b, 5 + n);

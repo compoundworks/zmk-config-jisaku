@@ -116,6 +116,11 @@
       {"value": 4, "name": "TABLES", "label": "表"},
       {"value": 8, "name": "BLUETOOTH", "label": "Bluetooth のつなぎ先"}
     ],
+    "unsaved_kind": [
+      {"value": 1, "name": "PARAM", "label": "パラメーター"},
+      {"value": 2, "name": "TABLE", "label": "表の1件"},
+      {"value": 3, "name": "KEYMAP", "label": "割り当て（あり・なしだけ）"}
+    ],
     "log_level": [
       {"value": 0, "name": "DEBUG", "label": "debug"},
       {"value": 1, "name": "INFO", "label": "info"},
@@ -138,7 +143,8 @@
        {"name": "key_count", "type": "u8"},
        {"name": "layer_capacity", "type": "u8"},
        {"name": "behavior_count", "type": "u16"},
-       {"name": "max_payload", "type": "u16"}
+       {"name": "max_payload", "type": "u16"},
+       {"name": "device_uid", "type": "bytes", "len": 8, "note": "機器ごとの番号（HAL の device_uid。無ければ全部 0）"}
      ]},
     {"op": 2, "name": "STATUS_GET", "group": "hello", "label": "状態",
      "req": [],
@@ -182,6 +188,10 @@
      "resp": [{"name": "items", "type": "list", "count": "u8", "fields": [
        {"name": "id", "type": "u16"}, {"name": "status", "type": "u8"}, {"name": "value", "type": "i32"}]}],
      "note": "返事の status は、1件でも失敗があれば最初の失敗の値。成功した項目は入る。"},
+    {"op": 21, "name": "PARAM_GET_SAVED", "group": "param", "label": "保存してある値を読む（PARAM_GET と同じ形・最大 32）",
+     "req": [{"name": "ids", "type": "list", "count": "u8", "fields": [{"name": "id", "type": "u16"}]}],
+     "resp": [{"name": "items", "type": "list", "count": "u8", "fields": [
+       {"name": "id", "type": "u16"}, {"name": "status", "type": "u8"}, {"name": "value", "type": "i32"}]}]},
     {"op": 20, "name": "PARAM_RESET", "group": "param", "label": "既定の値に戻す（今の値だけ。0 件 = 全部）",
      "req": [{"name": "ids", "type": "list", "count": "u8", "fields": [{"name": "id", "type": "u16"}]}],
      "resp": [{"name": "count", "type": "u16"}]},
@@ -192,6 +202,17 @@
      "req": [], "resp": [{"name": "restored", "type": "u16"}]},
     {"op": 34, "name": "FACTORY_RESET", "group": "storage", "label": "出荷時に戻す（範囲を選ぶ）",
      "req": [{"name": "scope", "type": "u32", "enum": "factory_scope", "note": "ビットの和"}], "resp": []},
+    {"op": 35, "name": "UNSAVED_LIST", "group": "storage", "label": "保存と違う項目の一覧（start 番目から入るだけ）",
+     "req": [{"name": "start", "type": "u16"}],
+     "resp": [
+       {"name": "total", "type": "u16"},
+       {"name": "next", "type": "u16", "note": "続きの start。0xFFFF = 終わり"},
+       {"name": "items", "type": "list", "count": "u8", "fields": [
+         {"name": "kind", "type": "u8", "enum": "unsaved_kind"},
+         {"name": "table", "type": "u8", "note": "表の1件の時の表の番号（ほかは 0）"},
+         {"name": "id", "type": "u16", "note": "パラメーターの番号／表の位置／割り当ては 0"}]}
+     ],
+     "note": "並びはパラメーター（番号の定義順）→ 表（表の番号順・位置順）→ 割り当て。割り当ては HAL が「保存していない変更がある」と言う時の1件だけ。"},
 
     {"op": 48, "name": "KM_BEHAVIORS", "group": "keymap", "label": "behavior の一覧（start 番目から入るだけ）",
      "req": [{"name": "start", "type": "u16"}],
@@ -213,7 +234,7 @@
      "resp": [{"name": "count", "type": "u8"}, {"name": "capacity", "type": "u8"}, {"name": "index", "type": "u8"},
               {"name": "id", "type": "u8"}, {"name": "name", "type": "str8"}]},
     {"op": 52, "name": "KM_LAYER_SET_NAME", "group": "keymap", "label": "レイヤーの名前",
-     "req": [{"name": "index", "type": "u8"}, {"name": "name", "type": "str8"}], "resp": []},
+     "req": [{"name": "id", "type": "u8", "note": "レイヤーの id（無い id は NOT_FOUND）"}, {"name": "name", "type": "str8"}], "resp": []},
     {"op": 53, "name": "KM_LAYER_MOVE", "group": "keymap", "label": "レイヤーの並びを変える（index。id と表の中身は変わらない）",
      "req": [{"name": "from", "type": "u8"}, {"name": "to", "type": "u8"}], "resp": []},
     {"op": 54, "name": "KM_LAYER_ADD", "group": "keymap", "label": "レイヤーを足す（一番上に足す）",
@@ -232,7 +253,20 @@
     {"op": 66, "name": "TABLE_SET", "group": "table", "label": "表の1件を書く（すぐ効く）",
      "req": [{"name": "table", "type": "u8"}, {"name": "index", "type": "u16"}, {"name": "data", "type": "bytes"}],
      "resp": []},
-    {"op": 67, "name": "TABLE_CLEAR", "group": "table", "label": "表の1件を空にする（0xFFFF = 全部）",
+    {"op": 67, "name": "TABLE_CLEAR", "group": "table", "label": "表の1件を定義の空の1件にする（板の既定には戻さない・0xFFFF = その表を全部）",
+     "req": [{"name": "table", "type": "u8"}, {"name": "index", "type": "u16"}], "resp": []},
+
+    {"op": 68, "name": "TABLE_GET_SAVED", "group": "table", "label": "保存してある1件を読む（TABLE_GET と同じ形・保存が無ければ板の既定）",
+     "req": [{"name": "table", "type": "u8"}, {"name": "index", "type": "u16"}],
+     "resp": [{"name": "table", "type": "u8"}, {"name": "index", "type": "u16"}, {"name": "data", "type": "bytes"}]},
+    {"op": 69, "name": "TABLE_GET_RANGE", "group": "table", "label": "表をまとめて読む（start から count 件・入るだけ）",
+     "req": [{"name": "table", "type": "u8"}, {"name": "start", "type": "u16"}, {"name": "count", "type": "u16", "note": "0 = 入るだけ"}],
+     "resp": [{"name": "table", "type": "u8"},
+              {"name": "next", "type": "u16", "note": "続きの start。0xFFFF = 表の終わりまで読んだ"},
+              {"name": "entries", "type": "list", "count": "u8", "fields": [
+                {"name": "index", "type": "u16"},
+                {"name": "data", "type": "bytes8", "note": "長さ 0 = 定義の空の1件（TABLE_CLEAR の後と同じ中身）"}]}]},
+    {"op": 70, "name": "TABLE_RESET", "group": "table", "label": "表の1件を板の既定に戻す（0xFFFF = その表を全部・PARAM_RESET と対）",
      "req": [{"name": "table", "type": "u8"}, {"name": "index", "type": "u16"}], "resp": []},
 
     {"op": 80, "name": "TELEMETRY_SET", "group": "telemetry", "label": "流す知らせを選ぶ",

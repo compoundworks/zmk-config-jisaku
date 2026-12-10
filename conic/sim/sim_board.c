@@ -314,6 +314,13 @@ static void tx(void *ctx, const uint8_t *data, size_t len) {
 
 static uint32_t now_ms(void *ctx) { return S(ctx)->now; }
 
+/* 機器ごとの番号（練習の相手は "CONICSIM" で決まり） */
+static int device_uid(void *ctx, uint8_t out[8]) {
+    (void)ctx;
+    memcpy(out, "CONICSIM", 8);
+    return 0;
+}
+
 /* ---------------------------------------------------------------- 立ち上げ */
 
 static void setup_hal(conic_sim *s) {
@@ -324,6 +331,7 @@ static void setup_hal(conic_sim *s) {
               CONIC_CAP_SIMULATOR;
     h->tx = tx;
     h->now_ms = now_ms;
+    h->device_uid = device_uid;
     h->storage_read = st_read;
     h->storage_write = st_write;
     h->storage_delete = st_delete;

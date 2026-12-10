@@ -47,6 +47,7 @@ int t_count_events(uint8_t op) {
 }
 
 static uint8_t seq_counter;
+int t_resp_count; /* 直前の t_request で届いた返事の数 */
 static t_resp *pending_resp;
 static uint8_t pending_seq;
 
@@ -65,6 +66,7 @@ static void parse_tx(conic_sim *s) {
                 memcpy(e->data, p.payload, p.len);
             }
         } else if (p.kind == CONIC_KIND_RESPONSE && pending_resp && p.seq == pending_seq) {
+            t_resp_count++;
             pending_resp->status = p.status;
             pending_resp->len = p.len;
             memcpy(pending_resp->data, p.payload, p.len);
@@ -75,15 +77,20 @@ static void parse_tx(conic_sim *s) {
 void t_drain(conic_sim *s) { parse_tx(s); }
 
 int t_request(conic_sim *s, uint8_t op, const uint8_t *payload, size_t len, t_resp *r) {
+    seq_counter = (uint8_t)(seq_counter % 255 + 1);
+    return t_request_seq(s, seq_counter, op, payload, len, r);
+}
+
+int t_request_seq(conic_sim *s, uint8_t seq, uint8_t op, const uint8_t *payload, size_t len, t_resp *r) {
     static t_resp scratch;
     if (!r) r = &scratch;
+    t_resp_count = 0;
     uint8_t frame[CONIC_FRAME_MAX];
-    seq_counter = (uint8_t)(seq_counter % 255 + 1);
-    size_t n = conic_packet_build(CONIC_KIND_REQUEST, seq_counter, op, 0, payload, len, frame, sizeof(frame));
+    size_t n = conic_packet_build(CONIC_KIND_REQUEST, seq, op, 0, payload, len, frame, sizeof(frame));
     memset(r, 0, sizeof(*r));
     r->status = -1;
     pending_resp = r;
-    pending_seq = seq_counter;
+    pending_seq = seq;
     conic_sim_rx(s, frame, n);
     parse_tx(s);
     pending_resp = NULL;

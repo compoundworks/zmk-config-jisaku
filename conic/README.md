@@ -73,7 +73,7 @@ make typecheck TSC=<アプリ>/node_modules/.bin/tsc TS_TYPES=<アプリ>/node_m
 | AIM・速くするキー | `conic_pointing_set_modifiers()` |
 
 HAL（`conic_hal`・NULL の関数は「この版には無い機能」と答える）:
-`tx`・`now_ms`（必須）／`storage_read`・`storage_write`・`storage_delete`／`behavior_count`・`behavior_info`・`km_get`・`km_set`・`layer_count`・`layer_info`・`layer_set_name`・`layer_move`・`layer_add`・`layer_remove`・`km_save`・`km_discard`・`km_has_unsaved`・`km_factory_reset`／`layer_state`・`layer_activate`・`layer_deactivate`／`device_status`・`reboot`・`bt_select`・`bt_clear`・`bt_info`・`output_select`／`param_changed`・`table_changed`。ほかに `caps`（機能の印）。
+`tx`・`now_ms`（必須）／`storage_read`・`storage_write`・`storage_delete`／`behavior_count`・`behavior_info`・`km_get`・`km_set`・`layer_count`・`layer_info`・`layer_set_name`・`layer_move`・`layer_add`・`layer_remove`・`km_save`・`km_discard`・`km_has_unsaved`・`km_factory_reset`／`layer_state`・`layer_activate`・`layer_deactivate`／`device_status`・`reboot`・`bt_select`・`bt_clear`・`bt_info`・`output_select`／`param_changed`・`table_changed`／（後から最後に足した物）`device_uid`。ほかに `caps`（機能の印）。HAL の構造体には、足す時は並びの最後に足す（名前付きの初期化で書いている側を壊さないため）。
 
 決まり:
 - 保存の鍵: パラメーター = `0x01000000 | 番号`（4 バイト）、表 = `0x02000000 | 表 << 16 | 位置`。SAVE は変わったパラメーターと変わった1件だけを書く。割り当ては `km_save` に任せる。
@@ -92,7 +92,14 @@ HAL（`conic_hal`・NULL の関数は「この版には無い機能」と答え�
 - **上のレイヤーが勝つ順**は並び順で決める。芯は並び順の写し（index → id）を持ち、`conic_on_layer_order_changed()` で HAL の `layer_count`・`layer_info` から作り直す（起動・KM_LAYER_MOVE／ADD／REMOVE・DISCARD・FACTORY_RESET の後は芯が自分で呼ぶ。ZMK Studio などで並びが変わった時は ZMK につなぐ人が呼ぶ）。HAL が無い時は id の順。既定のレイヤー（id 0）はいつも効いていて、それより下に並べたレイヤーは見ない（ZMK の `zmk_keymap_highest_layer_active` と同じ）。
 - **KM_LAYER_REMOVE**: id 0（既定のレイヤー）は消せない（BUSY）。消したレイヤーの id に付いた表7（3台分）・表8・表9（2つ分）は空にし、コンボの効くレイヤーの印からその id を外す（外して印が 0 になったコンボは、0 が「全部」になってしまうので「入」を外す）。ZMK は消した id を次の KM_LAYER_ADD で使い回すため、残すと新しいレイヤーに前の設定が付くから。オートマウスレイヤーがそのレイヤーを指していれば、出てから「入／切」を切にする（番号は残る）。どれも保存していない変更になり、DISCARD で全部戻る。無いレイヤーを指すオートマウスレイヤーは入らない。
 - **KM_LAYER_ADD** は一番上に足し、index と id を返す（練習の相手は、使っていない一番小さい id を使う）。
-- **TABLE_CLEAR** は定義の「空の1件」にする（板の既定には戻さない）。板の既定（今のコンボ・マクロ・エンコーダー）へ戻すのは FACTORY_RESET。表の「変わった」は書いた事で決まる（同じ値を書いても変更 1 件と数える）。
+- **TABLE_CLEAR** は定義の「空の1件」にする（板の既定には戻さない）。板の既定（今のコンボ・マクロ・エンコーダー・表7の既定）へ1件ずつ戻すのは **TABLE_RESET**（0xFFFF = その表を全部。PARAM_RESET と対）。
+- **表の「変わった」の印**: 書いた時に付く。ただし印が無い（= 保存と同じ）1件に、今と同じ中身を書いた時は付けない。印がある1件に、保存と同じ中身を書き戻した時は、保存を読みに行かないので印は残る（UNSAVED_LIST に出る）。
+- **保存してある値を読む**: PARAM_GET の形は変えず、別の命令 **PARAM_GET_SAVED**・**TABLE_GET_SAVED**（同じ形）にした（今ある命令の payload を変えないため）。パラメーターは芯の写し（`param_saved`）から返す。表は RAM に保存の写しを持たない: 印が無ければ今の中身、印があれば HAL の `storage_read` で読み、無い・壊れていれば板の既定を返す。RAM は増えない（読み込みに使う一時の置き場 256 バイトを使い回す）。
+- **UNSAVED_LIST**: 1件 = 種類 u8（1 パラメーター／2 表の1件／3 割り当て）・表の番号 u8・番号 u16。1回に 62 件まで、続きは next から。並びはパラメーター（定義の順）→ 表（表の番号順・位置順）→ 割り当て。割り当ては ZMK が有無しか返さないので、HAL の `km_has_unsaved` が真の時に1件だけ。
+- **TABLE_GET_RANGE**: 1件 = 位置 u16・長さ u8・中身。定義の空の1件と同じ中身は長さ 0（アプリは `emptyEntry(table)` で中身に直す。`rangeEntryData()`）。count 0 = 入るだけ。next = 続きの start（0xFFFF = 表の終わりまで読んだ）。コンボ 32 件は既定で 1 回（184 バイト）、マクロの長い1件（225 バイト）は1回に1件。
+- **送り直し（同じ seq）**: 直前の頼みと seq・op・中身（CRC-16）が同じなら、実行せず前の status と payload を送り直す。返事の写しは新しく持たず、芯の返事の置き場（`resp` 256 バイト・前からある）に残っている物をそのまま使う。増えた RAM は 8 バイト（seq・op・status・中身の CRC・返事の長さ・印）。全部の命令が対象（ADD・MOVE・REMOVE・REBOOT・FACTORY_RESET・TABLE_CLEAR などを含む）。seq 0 は見ない。HELLO はいつも実行し、覚えを消す（つなぎ直した後は最初に HELLO を送る決まりにする）。ZMK につなぐ人は、USB・Bluetooth をつなぎ直した時に `conic_forget_last_request()` も呼ぶ。覚えるのは直前の1件だけ（間に別の頼みが入った古い送り直しは、もう一度実行される）。
+- **HELLO の device_uid**: 最後に 8 バイト足した（HELLO の返事は 30 バイト）。HAL の `device_uid` が NULL・失敗なら全部 0。練習の相手は "CONICSIM"。
+- **KM_LAYER_SET_NAME** はレイヤーの id で指す（無い id は NOT_FOUND）。芯の中で id → index に直して HAL の `layer_set_name(index)` を呼ぶ。
 - **定義のハッシュ** = 定義の JSON を「鍵の順に並べ・空白なし・UTF-8」にした物の FNV-1a 32。
 - **パラメーターの印**: bit0 = 左手にも届ける、bit1 = 再起動が要る（今は無し）。
 - **既定の値**（今のファームウェアと同じ動き）: トラックボール 等倍・CPI 800・オートマウスレイヤー 入（レイヤー7・700ms）・スクロールは 8 カウントで1目盛り（レイヤー6だけ、表7で）。スティック 普段スクロール・レイヤー6でカーソル・反転 入・範囲 1600mV・内側の遊び 75‰（= 120/1600）。スリープ 30 分・省電力 30 秒・2回押し 200ms・コンボ 50ms・ワンショット 1000ms・長押し `&mt` = balanced 200/150・`&lt` = tap-preferred 200/150。
@@ -106,45 +113,50 @@ HAL（`conic_hal`・NULL の関数は「この版には無い機能」と答え�
 - **スティックのキー入力**: 倒し具合（縦横の大きい方）がしきい値を越えたら押し、しきい値 −100‰ を下回ったら離す。向きは境目から 8 度越えるまで変えない。
 - **エンコーダー**: ばたつき止め = 前の1カチから ms 以内の逆向きを捨てる。速く回す = 80ms 以内に続いたカチを数え、1 + 続いた数/2 倍（上限は「増える上限」）。逆向きにしたら溜まりを捨てる。
 - **オートマウスレイヤー**（トラックボールとトラックパッドで別々）: しきい値 = 200ms 以内の動きの合計（|dx|+|dy|）がこれを越えたら入る（0 = 少しでも動けば）。「打った直後は入らない」と「文字のキーですぐ戻る」は文字などのキーだけを数える（修飾キー・レイヤーのキー・クリックは数えない）。クリックのキーを押している間は戻らず、押した時と離した時から数え直す。使い道がスクロールの時は入らない（今の ZMK の設定でもレイヤー6の上書きでは temp_layer を通らない）。
-- **知らせ**: EV_INPUT は間（既定と最短 16ms）の分を足し合わせて送る（スティックは最後の値）。EV_STATUS は中身が変わった時だけ（起動からの時間は比べない）、命令の後と tick で見る。EV_KEY・EV_ENCODER はすぐ送る。EV_LOG は 251 文字まで。
+- **知らせ**: EV_INPUT は間（既定と最短 16ms）の分を足し合わせて送る（スティックは最後の値）。EV_STATUS は中身が変わった時だけ（起動からの時間は比べない）、命令の後と tick で見る。EV_KEY・EV_ENCODER はすぐ送る。EV_LOG は 251 文字まで。EV_LOG の時刻は HAL の `now_ms`（無ければ芯が最後に受け取った時刻）。
 - **HELLO の機能の印**: TABLES と TELEMETRY はいつも立つ。KEYMAP・LAYER_EDIT・BLUETOOTH は HAL に関数があれば立つ。残りは `hal.caps`。
 - **練習の相手の behavior**: kp mt lt mo tog to sl sk trans none mkp msc mmv bt out sys_reset bootloader caps_word key_repeat conic_macro conic_tap_dance conic_mod_morph conic_aim conic_boost（この順が番号）。keymap の `&m_paren` などは `conic_macro`（param1 = マクロの位置）にした。
 
 ## テスト
 
-`tests/test_*.c`（66 本）: 枠の往復と壊れた入力・全部の命令の正常と異常・パラメーターの範囲と保存と捨てると出荷時に戻す・表の検査・ポインティング（既定で等倍、レイヤー6で ZMK の scaler と同じ 1/8、回転・反転・加速・余りの持ち越し・縦か横だけ・慣性・なめらかさ）・スティック（今のドライバーとの一致・遊び・曲線・範囲の端・キー入力のばたつき）・エンコーダー・オートマウスレイヤー・知らせの間引き・レイヤーの id と並び順（並べ替えても表が id に付いたまま・上のレイヤーが勝つ順が変わる・消すと表が空になり id が使い回される・オートマウスレイヤーが切になる）・マクロから別のマクロを呼ぶ（2段まで・輪を拒む）。
-`tests/wasm_roundtrip.test.ts`: wasm を Node で読み、作った TypeScript の符号化で HELLO から表の読み書き・レイヤーの並べ替え・マクロから別のマクロを呼ぶ・保存の書き出しと読み込み・知らせまで往復する。
+`tests/test_*.c`（73 本）: 枠の往復と壊れた入力・全部の命令の正常と異常・パラメーターの範囲と保存と捨てると出荷時に戻す・表の検査・ポインティング（既定で等倍、レイヤー6で ZMK の scaler と同じ 1/8、回転・反転・加速・余りの持ち越し・縦か横だけ・慣性・なめらかさ）・スティック（今のドライバーとの一致・遊び・曲線・範囲の端・キー入力のばたつき）・エンコーダー・オートマウスレイヤー・知らせの間引き・レイヤーの id と並び順（並べ替えても表が id に付いたまま・上のレイヤーが勝つ順が変わる・消すと表が空になり id が使い回される・オートマウスレイヤーが切になる）・マクロから別のマクロを呼ぶ（2段まで・輪を拒む）・HELLO の機器の番号・同じ seq の送り直し・保存してある値と保存と違う物の一覧・表をまとめて読む・板の既定に戻す・レイヤーの名前を id で書く・EV_LOG の時刻。
+`tests/wasm_roundtrip.test.ts`: wasm を Node で読み、作った TypeScript の符号化で HELLO から表の読み書き・レイヤーの並べ替え・マクロから別のマクロを呼ぶ・保存と違う物の一覧と保存してある値・全部の表をまとめて読んで1件ずつ読んだ物と比べる・板の既定に戻す・同じ seq の送り直し・保存の書き出しと読み込み・知らせまで往復する。
 
 <!-- gen.py: ここから下は定義から作る。手で直さない -->
 
-定義のハッシュ `0x3CAA404F`・決まりの版 1・命令 34・パラメーター 126・表 9
+定義のハッシュ `0x217F8081`・決まりの版 1・命令 39・パラメーター 126・表 9
 
 ### 命令
 
 | 番号 | 名前 | 意味 | 頼み | 返事 |
 |---|---|---|---|---|
-| 0x01 | HELLO | あいさつ | なし | protocol_version u16, schema_hash u32, fw_major u8, fw_minor u8, fw_patch u8, capabilities u32, param_count u16, table_count u8, key_count u8, layer_capacity u8, behavior_count u16, max_payload u16 |
+| 0x01 | HELLO | あいさつ | なし | protocol_version u16, schema_hash u32, fw_major u8, fw_minor u8, fw_patch u8, capabilities u32, param_count u16, table_count u8, key_count u8, layer_capacity u8, behavior_count u16, max_payload u16, device_uid bytes[8]（機器ごとの番号（HAL の device_uid。無ければ全部 0）） |
 | 0x02 | STATUS_GET | 状態 | なし | flags u8, top_layer u8（並び順で一番上の効いているレイヤーの id）, layer_state u32（ビットの位置 = レイヤーの id）, output u8, bt_profile u8, battery_right u8, battery_left u8, unsaved_count u16, uptime_ms u32 |
 | 0x10 | PARAM_DESC | パラメーターの記述（start 番目から入るだけ） | start u16 | total u16, items[u8 個]{id u16, type u8, flags u8, min i32, max i32, default i32} |
 | 0x11 | PARAM_GET | パラメーターを読む（番号を並べる・最大 32） | ids[u8 個]{id u16} | items[u8 個]{id u16, status u8, value i32} |
 | 0x12 | PARAM_GET_RANGE | 番号の範囲を読む（入り切らない分は next から） | first u16, last u16 | next u16（続きの番号。0xFFFF = 終わり）, items[u8 個]{id u16, value i32} |
 | 0x13 | PARAM_SET | パラメーターを書く（すぐ効く・最大 32） | items[u8 個]{id u16, value i32} | items[u8 個]{id u16, status u8, value i32} |
+| 0x15 | PARAM_GET_SAVED | 保存してある値を読む（PARAM_GET と同じ形・最大 32） | ids[u8 個]{id u16} | items[u8 個]{id u16, status u8, value i32} |
 | 0x14 | PARAM_RESET | 既定の値に戻す（今の値だけ。0 件 = 全部） | ids[u8 個]{id u16} | count u16 |
 | 0x20 | SAVE | キーボードに保存（変わった物だけ書く） | なし | written u16 |
 | 0x21 | DISCARD | 保存した時の状態へ戻す | なし | restored u16 |
 | 0x22 | FACTORY_RESET | 出荷時に戻す（範囲を選ぶ） | scope u32（ビットの和） | なし |
+| 0x23 | UNSAVED_LIST | 保存と違う項目の一覧（start 番目から入るだけ） | start u16 | total u16, next u16（続きの start。0xFFFF = 終わり）, items[u8 個]{kind u8, table u8, id u16} |
 | 0x30 | KM_BEHAVIORS | behavior の一覧（start 番目から入るだけ） | start u16 | total u16, items[u8 個]{id u16, param_count u8, name str8} |
 | 0x31 | KM_GET | 割り当てを読む（最大 24 個） | layer u8（レイヤーの id（無い id は NOT_FOUND））, start u8, count u8 | layer u8, start u8, bindings[u8 個]{binding binding} |
 | 0x32 | KM_SET | 割り当てを書く（すぐ効く・最大 24 個） | layer u8（レイヤーの id（無い id は NOT_FOUND））, start u8, bindings[u8 個]{binding binding} | なし |
 | 0x33 | KM_LAYER_INFO | レイヤー1枚の情報（並び順の index → id と名前） | index u8（並び順（0 = 一番下・上のレイヤーが勝つ）） | count u8, capacity u8, index u8, id u8, name str8 |
-| 0x34 | KM_LAYER_SET_NAME | レイヤーの名前 | index u8, name str8 | なし |
+| 0x34 | KM_LAYER_SET_NAME | レイヤーの名前 | id u8（レイヤーの id（無い id は NOT_FOUND））, name str8 | なし |
 | 0x35 | KM_LAYER_MOVE | レイヤーの並びを変える（index。id と表の中身は変わらない） | from u8, to u8 | なし |
 | 0x36 | KM_LAYER_ADD | レイヤーを足す（一番上に足す） | なし | index u8, id u8（ZMK は消した id を使い回す） |
 | 0x37 | KM_LAYER_REMOVE | レイヤーを消す（index。id 0 は消せない。その id の表7〜9は空に、コンボの印から外し、オートマウスレイヤーが向いていれば切にする） | index u8 | なし |
 | 0x40 | TABLE_INFO | 表の一覧 | なし | tables[u8 個]{id u8, count u16, entry_min u16, entry_max u16} |
 | 0x41 | TABLE_GET | 表の1件を読む | table u8, index u16 | table u8, index u16, data bytes |
 | 0x42 | TABLE_SET | 表の1件を書く（すぐ効く） | table u8, index u16, data bytes | なし |
-| 0x43 | TABLE_CLEAR | 表の1件を空にする（0xFFFF = 全部） | table u8, index u16 | なし |
+| 0x43 | TABLE_CLEAR | 表の1件を定義の空の1件にする（板の既定には戻さない・0xFFFF = その表を全部） | table u8, index u16 | なし |
+| 0x44 | TABLE_GET_SAVED | 保存してある1件を読む（TABLE_GET と同じ形・保存が無ければ板の既定） | table u8, index u16 | table u8, index u16, data bytes |
+| 0x45 | TABLE_GET_RANGE | 表をまとめて読む（start から count 件・入るだけ） | table u8, start u16, count u16（0 = 入るだけ） | table u8, next u16（続きの start。0xFFFF = 表の終わりまで読んだ）, entries[u8 個]{index u16, data bytes8} |
+| 0x46 | TABLE_RESET | 表の1件を板の既定に戻す（0xFFFF = その表を全部・PARAM_RESET と対） | table u8, index u16 | なし |
 | 0x50 | TELEMETRY_SET | 流す知らせを選ぶ | mask u32, input_interval_ms u16（EV_INPUT と EV_STICK の最短の間（0 = 16ms。16 未満は 16）） | mask u32, input_interval_ms u16 |
 | 0x58 | EV_STATUS | 状態の変化（STATUS_GET と同じ形） | （知らせ） | STATUS_GET と同じ |
 | 0x59 | EV_INPUT | 入力機器の生の動きと計算後（間の分を足し合わせる） | （知らせ） | device u8, t_ms u32, samples u8, raw_x i16, raw_y i16, cursor_x i16, cursor_y i16, wheel i16, hwheel i16, mode u8, speed u16（速さ（カウント/秒）） |
