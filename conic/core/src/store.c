@@ -1,0 +1,450 @@
+/* パラメーターと表の置き場（今の値と保存した値・保存・捨てる・出荷時に戻す） */
+#include <string.h>
+
+#define CONIC_SCHEMA_DEFINE_TABLES
+#include "conic_internal.h"
+
+/* ---------------------------------------------------------------- パラメーター */
+
+const conic_param_desc *conic_param_desc_at(int index) { return &conic_param_descs[index]; }
+const conic_table_desc *conic_table_desc_at(int index) { return &conic_table_descs[index]; }
+
+int conic_param_index(uint16_t id) {
+    int lo = 0, hi = CONIC_PARAM_COUNT - 1;
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        uint16_t m = conic_param_descs[mid].id;
+        if (m == id) return mid;
+        if (m < id) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return -1;
+}
+
+int32_t conic_param(const conic_core *c, uint16_t id) {
+    int i = conic_param_index(id);
+    return i < 0 ? 0 : c->param_cur[i];
+}
+
+bool conic_param_check(uint16_t id, int32_t v) {
+    int i = conic_param_index(id);
+    if (i < 0) return false;
+    const conic_param_desc *d = &conic_param_descs[i];
+    if (v < d->min || v > d->max) return false;
+    if (d->step > 1 && ((int64_t)v - d->min) % d->step) return false;
+    return true;
+}
+
+static void notify_param(conic_core *c, uint16_t id, int32_t v) {
+    if (c->hal && c->hal->param_changed) c->hal->param_changed(c->hal->ctx, id, v);
+    for (int i = 0; i < CONIC_MAX_LISTENERS; i++) {
+        if (c->listeners[i].fn) c->listeners[i].fn(c->listeners[i].ctx, id, v);
+    }
+    /* 使い道が変わったら持ち越しを捨てる */
+    uint8_t group = (uint8_t)(id >> 8);
+    if (group >= CONIC_PGROUP_TRACKBALL && group <= CONIC_PGROUP_STICK) conic_pointing_reset(c, group - CONIC_PGROUP_TRACKBALL);
+}
+
+int conic_param_set(conic_core *c, uint16_t id, int32_t v) {
+    int i = conic_param_index(id);
+    if (i < 0) return CONIC_ST_NOT_FOUND;
+    if (!conic_param_check(id, v)) return CONIC_ST_OUT_OF_RANGE;
+    if (c->param_cur[i] != v) {
+        c->param_cur[i] = v;
+        notify_param(c, id, v);
+    }
+    return CONIC_ST_OK;
+}
+
+bool conic_subscribe(conic_core *c, conic_param_listener fn, void *ctx) {
+    for (int i = 0; i < CONIC_MAX_LISTENERS; i++) {
+        if (!c->listeners[i].fn) {
+            c->listeners[i].fn = fn;
+            c->listeners[i].ctx = ctx;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* ---------------------------------------------------------------- 表 */
+
+const conic_table_desc *conic_table_find(uint8_t table) {
+    for (int i = 0; i < CONIC_TABLE_COUNT; i++) {
+        if (conic_table_descs[i].id == table) return &conic_table_descs[i];
+    }
+    return NULL;
+}
+
+static uint8_t *entry_ptr(conic_core *c, const conic_table_desc *t, uint16_t index) {
+    return c->table_data + t->data_offset + (uint32_t)index * t->entry_max;
+}
+
+static bool dirty_get(const conic_core *c, uint32_t n) { return (c->table_dirty[n / 8] >> (n % 8)) & 1; }
+static void dirty_set(conic_core *c, uint32_t n, bool v) {
+    if (v) c->table_dirty[n / 8] |= (uint8_t)(1u << (n % 8));
+    else c->table_dirty[n / 8] &= (uint8_t)~(1u << (n % 8));
+}
+
+conic_binding conic_read_binding(const uint8_t *p) {
+    conic_binding b;
+    b.behavior = conic_get_u16(p);
+    b.param1 = conic_get_u32(p + 2);
+    b.param2 = conic_get_u32(p + 6);
+    return b;
+}
+
+void conic_write_binding(uint8_t *p, const conic_binding *b) {
+    conic_put_u16(p, b->behavior);
+    conic_put_u32(p + 2, b->param1);
+    conic_put_u32(p + 6, b->param2);
+}
+
+static int64_t read_scalar(const uint8_t *p, uint8_t type) {
+    switch (type) {
+    case CONIC_FT_U8: return p[0];
+    case CONIC_FT_I8: return (int8_t)p[0];
+    case CONIC_FT_U16: return conic_get_u16(p);
+    case CONIC_FT_I16: return (int16_t)conic_get_u16(p);
+    case CONIC_FT_U32: return conic_get_u32(p);
+    case CONIC_FT_I32: return (int32_t)conic_get_u32(p);
+    default: return 0;
+    }
+}
+
+static int behavior_total(const conic_core *c) {
+    if (!c->hal || !c->hal->behavior_count) return -1;
+    return c->hal->behavior_count(c->hal->ctx);
+}
+
+static int check_fields(const conic_core *c, const conic_table_desc *t, const uint8_t *base, int parent, size_t len,
+                        const uint8_t *entry) {
+    int behaviors = behavior_total(c);
+    for (int fi = 0; fi < t->field_count; fi++) {
+        const conic_field_desc *f = &conic_field_descs[t->field_first + fi];
+        if (f->parent != parent) continue;
+        uint16_t n = f->count;
+        if (f->count_field >= 0) {
+            const conic_field_desc *cf = &conic_field_descs[t->field_first + f->count_field];
+            int64_t cv = read_scalar(entry + cf->offset, cf->type);
+            if (cv < 0 || cv > f->count) return CONIC_ST_OUT_OF_RANGE;
+            n = (uint16_t)cv;
+            if ((size_t)(f->offset + n * f->stride) != len) return CONIC_ST_BAD_ARGS;
+        }
+        for (uint16_t k = 0; k < n; k++) {
+            const uint8_t *p = base + f->offset + (size_t)k * f->stride;
+            if (f->type == CONIC_FT_STRUCT) {
+                int st = check_fields(c, t, p, fi, len, entry);
+                if (st) return st;
+            } else if (f->type == CONIC_FT_BINDING) {
+                uint16_t beh = conic_get_u16(p);
+                if (beh != CONIC_BEHAVIOR_NONE && behaviors >= 0 && beh >= behaviors) return CONIC_ST_OUT_OF_RANGE;
+            } else {
+                int64_t v = read_scalar(p, f->type);
+                if (v < f->min || v > f->max) return CONIC_ST_OUT_OF_RANGE;
+            }
+        }
+    }
+    return CONIC_ST_OK;
+}
+
+int conic_table_validate(const conic_core *c, uint8_t table, uint16_t index, const uint8_t *data, size_t len) {
+    const conic_table_desc *t = conic_table_find(table);
+    if (!t) return CONIC_ST_NOT_FOUND;
+    if (index >= t->count) return CONIC_ST_OUT_OF_RANGE;
+    if (len < t->entry_min || len > t->entry_max) return CONIC_ST_BAD_ARGS;
+    if (t->entry_min == t->entry_max && len != t->entry_max) return CONIC_ST_BAD_ARGS;
+    int st = check_fields(c, t, data, -1, len, data);
+    if (st) return st;
+    if (table == CONIC_TABLE_COMBO) {
+        uint8_t flags = data[CONIC_T_COMBO_FLAGS_OFF];
+        uint8_t n = data[CONIC_T_COMBO_KEY_COUNT_OFF];
+        const uint8_t *keys = data + CONIC_T_COMBO_KEYS_OFF;
+        if ((flags & CONIC_T_COMBO_FLAGS_ENABLED) && n < 2) return CONIC_ST_BAD_ARGS;
+        for (uint8_t i = 0; i < n; i++) {
+            if (keys[i] >= CONIC_KEY_COUNT) return CONIC_ST_OUT_OF_RANGE;
+            for (uint8_t j = 0; j < i; j++) {
+                if (keys[j] == keys[i]) return CONIC_ST_BAD_ARGS;
+            }
+        }
+    }
+    if (table == CONIC_TABLE_MOD_MORPH) {
+        if ((data[CONIC_T_MOD_MORPH_FLAGS_OFF] & CONIC_T_MOD_MORPH_FLAGS_ENABLED) && data[CONIC_T_MOD_MORPH_MODS_OFF] == 0)
+            return CONIC_ST_BAD_ARGS;
+    }
+    return CONIC_ST_OK;
+}
+
+int conic_table_get(const conic_core *c, uint8_t table, uint16_t index, const uint8_t **data) {
+    const conic_table_desc *t = conic_table_find(table);
+    if (!t) return -CONIC_ST_NOT_FOUND;
+    if (index >= t->count) return -CONIC_ST_OUT_OF_RANGE;
+    *data = c->table_data + t->data_offset + (uint32_t)index * t->entry_max;
+    return c->table_len[t->entry_base + index];
+}
+
+static void table_put(conic_core *c, const conic_table_desc *t, uint16_t index, const uint8_t *data, size_t len) {
+    uint8_t *p = entry_ptr(c, t, index);
+    memset(p, 0, t->entry_max);
+    memcpy(p, data, len);
+    c->table_len[t->entry_base + index] = (uint16_t)len;
+}
+
+static void table_default_entry(conic_core *c, const conic_table_desc *t, uint16_t index) {
+    const uint8_t *data = conic_table_blob + t->template_offset;
+    size_t len = t->template_len;
+    for (int i = 0; i < CONIC_TABLE_DEFAULT_COUNT; i++) {
+        if (conic_table_defaults[i].table == t->id && conic_table_defaults[i].index == index) {
+            data = conic_table_blob + conic_table_defaults[i].offset;
+            len = conic_table_defaults[i].len;
+        }
+    }
+    if (c->board) {
+        for (size_t i = 0; i < c->board->table_count; i++) {
+            const conic_table_init *bi = &c->board->tables[i];
+            if (bi->table == t->id && bi->index == index && bi->len <= t->entry_max && bi->len >= t->entry_min) {
+                data = bi->data;
+                len = bi->len;
+            }
+        }
+    }
+    table_put(c, t, index, data, len);
+}
+
+int conic_table_set(conic_core *c, uint8_t table, uint16_t index, const uint8_t *data, size_t len) {
+    int st = conic_table_validate(c, table, index, data, len);
+    if (st) return st;
+    const conic_table_desc *t = conic_table_find(table);
+    table_put(c, t, index, data, len);
+    dirty_set(c, t->entry_base + index, true);
+    if (c->hal && c->hal->table_changed) c->hal->table_changed(c->hal->ctx, table, index);
+    return CONIC_ST_OK;
+}
+
+static uint8_t empty_entry[CONIC_MAX_PAYLOAD];
+
+int conic_table_clear(conic_core *c, uint8_t table, uint16_t index) {
+    const conic_table_desc *t = conic_table_find(table);
+    if (!t) return CONIC_ST_NOT_FOUND;
+    if (index != 0xFFFF && index >= t->count) return CONIC_ST_OUT_OF_RANGE;
+    uint16_t first = index == 0xFFFF ? 0 : index;
+    uint16_t last = index == 0xFFFF ? (uint16_t)(t->count - 1) : index;
+    for (uint16_t i = first; i <= last; i++) {
+        /* 空 = 1件の既定の形（表の定義の既定）。板の既定は入れない */
+        memcpy(empty_entry, conic_table_blob + t->template_offset, t->template_len);
+        table_put(c, t, i, empty_entry, t->template_len);
+        dirty_set(c, t->entry_base + i, true);
+        if (c->hal && c->hal->table_changed) c->hal->table_changed(c->hal->ctx, table, i);
+    }
+    return CONIC_ST_OK;
+}
+
+bool conic_stick_key_binding(const conic_core *c, uint8_t layer, uint8_t dir, conic_binding *out) {
+    const uint8_t *e;
+    if (dir > 7 || conic_table_get(c, CONIC_TABLE_STICK_KEYS, layer, &e) < 0) return false;
+    *out = conic_read_binding(e + CONIC_T_STICK_KEYS_DIRS_OFF + dir * CONIC_T_STICK_KEYS_DIRS_STRIDE);
+    return out->behavior != CONIC_BEHAVIOR_NONE;
+}
+
+bool conic_encoder_binding(const conic_core *c, uint8_t enc, uint32_t layer_state, int8_t direction,
+                           conic_binding *out) {
+    if (enc >= CONIC_ENCODERS) return false;
+    for (int layer = CONIC_LAYER_CAPACITY - 1; layer >= 0; layer--) {
+        if (layer != 0 && !(layer_state & (1u << layer))) continue;
+        const uint8_t *e;
+        if (conic_table_get(c, CONIC_TABLE_ENCODER_LAYER, (uint16_t)(enc * CONIC_LAYER_CAPACITY + layer), &e) < 0)
+            return false;
+        conic_binding b = conic_read_binding(e + (direction >= 0 ? CONIC_T_ENCODER_LAYER_CW_OFF : CONIC_T_ENCODER_LAYER_CCW_OFF));
+        if (b.behavior != CONIC_BEHAVIOR_NONE) {
+            *out = b;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* ---------------------------------------------------------------- 始める・保存 */
+
+void conic_init(conic_core *c, const conic_hal *hal, const conic_board_defaults *board) {
+    memset(c, 0, sizeof(*c));
+    c->hal = hal;
+    c->board = board;
+    conic_frame_reader_init(&c->reader);
+    for (int i = 0; i < CONIC_PARAM_COUNT; i++) c->param_cur[i] = c->param_saved[i] = conic_param_descs[i].def;
+    for (int ti = 0; ti < CONIC_TABLE_COUNT; ti++) {
+        const conic_table_desc *t = &conic_table_descs[ti];
+        for (uint16_t i = 0; i < t->count; i++) table_default_entry(c, t, i);
+    }
+    for (int d = 0; d < CONIC_POINTER_DEVICES; d++) {
+        c->ptr[d].stick_dir = CONIC_DIR_NONE;
+        conic_pointing_reset(c, (uint8_t)d);
+    }
+    c->telem_interval = 16;
+    conic_load(c);
+}
+
+bool conic_storage_put(conic_core *c, uint32_t key, const uint8_t *data, size_t len) {
+    uint32_t kind = CONIC_STORAGE_KEY_KIND(key);
+    if (kind == 1) {
+        uint16_t id = (uint16_t)(key & 0xFFFF);
+        int i = conic_param_index(id);
+        if (i < 0 || len != 4) return false;
+        int32_t v = (int32_t)conic_get_u32(data);
+        if (!conic_param_check(id, v)) return false;
+        c->param_saved[i] = v;
+        if (c->param_cur[i] != v) {
+            c->param_cur[i] = v;
+            notify_param(c, id, v);
+        }
+        return true;
+    }
+    if (kind == 2) {
+        uint8_t table = (uint8_t)((key >> 16) & 0xFF);
+        uint16_t index = (uint16_t)(key & 0xFFFF);
+        const conic_table_desc *t = conic_table_find(table);
+        if (!t || conic_table_validate(c, table, index, data, len) != CONIC_ST_OK) return false;
+        table_put(c, t, index, data, len);
+        dirty_set(c, t->entry_base + index, false);
+        return true;
+    }
+    return false;
+}
+
+static uint8_t load_buf[CONIC_MAX_PAYLOAD];
+
+void conic_load(conic_core *c) {
+    if (!c->hal || !c->hal->storage_read) return;
+    for (int i = 0; i < CONIC_PARAM_COUNT; i++) {
+        uint32_t key = CONIC_STORAGE_KEY_PARAM(conic_param_descs[i].id);
+        int n = c->hal->storage_read(c->hal->ctx, key, load_buf, sizeof(load_buf));
+        if (n > 0) conic_storage_put(c, key, load_buf, (size_t)n);
+    }
+    for (int ti = 0; ti < CONIC_TABLE_COUNT; ti++) {
+        const conic_table_desc *t = &conic_table_descs[ti];
+        for (uint16_t i = 0; i < t->count; i++) {
+            uint32_t key = CONIC_STORAGE_KEY_TABLE(t->id, i);
+            int n = c->hal->storage_read(c->hal->ctx, key, load_buf, sizeof(load_buf));
+            if (n > 0) conic_storage_put(c, key, load_buf, (size_t)n);
+        }
+    }
+}
+
+static bool km_unsaved(const conic_core *c) {
+    return c->hal && c->hal->km_has_unsaved && c->hal->km_has_unsaved(c->hal->ctx);
+}
+
+uint16_t conic_unsaved_count(const conic_core *c) {
+    uint16_t n = 0;
+    for (int i = 0; i < CONIC_PARAM_COUNT; i++) n += c->param_cur[i] != c->param_saved[i];
+    for (uint32_t i = 0; i < CONIC_TABLE_ENTRY_TOTAL; i++) n += dirty_get(c, i);
+    if (km_unsaved(c)) n++;
+    return n;
+}
+
+bool conic_has_unsaved(const conic_core *c) { return conic_unsaved_count(c) > 0; }
+
+int conic_save(conic_core *c, uint16_t *written) {
+    uint16_t n = 0;
+    int st = CONIC_ST_OK;
+    if (!c->hal || !c->hal->storage_write) return CONIC_ST_UNSUPPORTED;
+    for (int i = 0; i < CONIC_PARAM_COUNT; i++) {
+        if (c->param_cur[i] == c->param_saved[i]) continue;
+        uint8_t b[4];
+        conic_put_u32(b, (uint32_t)c->param_cur[i]);
+        if (c->hal->storage_write(c->hal->ctx, CONIC_STORAGE_KEY_PARAM(conic_param_descs[i].id), b, 4) != 0) {
+            st = CONIC_ST_STORAGE;
+            continue;
+        }
+        c->param_saved[i] = c->param_cur[i];
+        n++;
+    }
+    for (int ti = 0; ti < CONIC_TABLE_COUNT; ti++) {
+        const conic_table_desc *t = &conic_table_descs[ti];
+        for (uint16_t i = 0; i < t->count; i++) {
+            if (!dirty_get(c, t->entry_base + i)) continue;
+            if (c->hal->storage_write(c->hal->ctx, CONIC_STORAGE_KEY_TABLE(t->id, i), entry_ptr(c, t, i),
+                                      c->table_len[t->entry_base + i]) != 0) {
+                st = CONIC_ST_STORAGE;
+                continue;
+            }
+            dirty_set(c, t->entry_base + i, false);
+            n++;
+        }
+    }
+    if (km_unsaved(c) && c->hal->km_save) {
+        if (c->hal->km_save(c->hal->ctx) < 0) st = CONIC_ST_STORAGE;
+        else n++;
+    }
+    if (written) *written = n;
+    return st;
+}
+
+int conic_discard(conic_core *c, uint16_t *restored) {
+    uint16_t n = 0;
+    for (int i = 0; i < CONIC_PARAM_COUNT; i++) {
+        if (c->param_cur[i] == c->param_saved[i]) continue;
+        c->param_cur[i] = c->param_saved[i];
+        notify_param(c, conic_param_descs[i].id, c->param_cur[i]);
+        n++;
+    }
+    for (int ti = 0; ti < CONIC_TABLE_COUNT; ti++) {
+        const conic_table_desc *t = &conic_table_descs[ti];
+        for (uint16_t i = 0; i < t->count; i++) {
+            if (!dirty_get(c, t->entry_base + i)) continue;
+            int len = -1;
+            if (c->hal && c->hal->storage_read)
+                len = c->hal->storage_read(c->hal->ctx, CONIC_STORAGE_KEY_TABLE(t->id, i), load_buf, sizeof(load_buf));
+            if (len <= 0 || conic_table_validate(c, t->id, i, load_buf, (size_t)len) != CONIC_ST_OK)
+                table_default_entry(c, t, i);
+            else
+                table_put(c, t, i, load_buf, (size_t)len);
+            dirty_set(c, t->entry_base + i, false);
+            if (c->hal && c->hal->table_changed) c->hal->table_changed(c->hal->ctx, t->id, i);
+            n++;
+        }
+    }
+    if (km_unsaved(c) && c->hal->km_discard) {
+        c->hal->km_discard(c->hal->ctx);
+        n++;
+    }
+    if (restored) *restored = n;
+    return CONIC_ST_OK;
+}
+
+int conic_factory_reset(conic_core *c, uint32_t scope) {
+    int st = CONIC_ST_OK;
+    bool can_delete = c->hal && c->hal->storage_delete;
+    if (scope & CONIC_FACTORY_SCOPE_PARAMS) {
+        for (int i = 0; i < CONIC_PARAM_COUNT; i++) {
+            int32_t def = conic_param_descs[i].def;
+            if (can_delete && c->hal->storage_delete(c->hal->ctx, CONIC_STORAGE_KEY_PARAM(conic_param_descs[i].id)) != 0)
+                st = CONIC_ST_STORAGE;
+            c->param_saved[i] = def;
+            if (c->param_cur[i] != def) {
+                c->param_cur[i] = def;
+                notify_param(c, conic_param_descs[i].id, def);
+            }
+        }
+    }
+    if (scope & CONIC_FACTORY_SCOPE_TABLES) {
+        for (int ti = 0; ti < CONIC_TABLE_COUNT; ti++) {
+            const conic_table_desc *t = &conic_table_descs[ti];
+            for (uint16_t i = 0; i < t->count; i++) {
+                if (can_delete && c->hal->storage_delete(c->hal->ctx, CONIC_STORAGE_KEY_TABLE(t->id, i)) != 0)
+                    st = CONIC_ST_STORAGE;
+                table_default_entry(c, t, i);
+                dirty_set(c, t->entry_base + i, false);
+                if (c->hal && c->hal->table_changed) c->hal->table_changed(c->hal->ctx, t->id, i);
+            }
+        }
+    }
+    if (scope & CONIC_FACTORY_SCOPE_KEYMAP) {
+        if (!c->hal || !c->hal->km_factory_reset) st = st ? st : CONIC_ST_UNSUPPORTED;
+        else if (c->hal->km_factory_reset(c->hal->ctx) < 0) st = CONIC_ST_STORAGE;
+    }
+    if (scope & CONIC_FACTORY_SCOPE_BLUETOOTH) {
+        if (!c->hal || !c->hal->bt_clear) st = st ? st : CONIC_ST_UNSUPPORTED;
+        else c->hal->bt_clear(c->hal->ctx, 0xFF);
+    }
+    return st;
+}

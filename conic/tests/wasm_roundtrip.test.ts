@@ -1,0 +1,188 @@
+// conic-core.wasm を Node で読み込み、作った TypeScript の符号化で HELLO から表の読み書きまで往復する。
+//   node --experimental-strip-types tests/wasm_roundtrip.test.ts build/conic-core.wasm
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { ConicSim } from '../gen/ts/sim.ts';
+import { FrameReader, request, decodePayload, encodeEntry, decodeEntry, commandDef } from '../gen/ts/codec.ts';
+import type { Packet, Binding } from '../gen/ts/codec.ts';
+import { SCHEMA_HASH, PARAMS, TABLES, ParamId, TableId, Status, Kind, Op, Telemetry, COMMANDS } from '../gen/ts/conic_schema.ts';
+
+const wasmPath = process.argv[2] ?? 'build/conic-core.wasm';
+let checks = 0;
+const ok = (cond: unknown, msg: string) => { checks++; assert.ok(cond, msg); };
+const eq = (a: unknown, b: unknown, msg: string) => { checks++; assert.deepEqual(a, b, msg); };
+
+class Client {
+  sim: ConicSim;
+  reader = new FrameReader();
+  seq = 0;
+  responses = new Map<number, Packet>();
+  events: Packet[] = [];
+  constructor(sim: ConicSim) {
+    this.sim = sim;
+    sim.onBytes((b) => {
+      for (const p of this.reader.push(b)) {
+        if (p.kind === Kind.RESPONSE) this.responses.set(p.seq, p);
+        else if (p.kind === Kind.EVENT) this.events.push(p);
+      }
+    });
+  }
+  call(op: string, obj: Record<string, unknown> = {}): { status: number; body: Record<string, unknown>; raw: Packet } {
+    this.seq = (this.seq % 255) + 1;
+    this.sim.send(request(op, this.seq, obj));
+    const p = this.responses.get(this.seq);
+    assert.ok(p, `${op} に返事が無い`);
+    this.responses.delete(this.seq);
+    const body = p.status === Status.OK || p.payload.length ? decodePayload(op, 'resp', p.payload) : {};
+    return { status: p.status, body, raw: p };
+  }
+  must(op: string, obj: Record<string, unknown> = {}) {
+    const r = this.call(op, obj);
+    eq(r.status, Status.OK, `${op} の status`);
+    return r.body;
+  }
+}
+
+async function newClient(): Promise<Client> {
+  const sim = await ConicSim.load(readFileSync(wasmPath), { realtime: false });
+  await sim.open();
+  return new Client(sim);
+}
+
+const c = await newClient();
+
+// ---- あいさつ
+const hello = c.must('HELLO');
+eq(hello.schema_hash, SCHEMA_HASH, 'HELLO の定義のハッシュが TypeScript と同じ');
+eq(hello.param_count, PARAMS.length, 'パラメーターの数');
+eq(hello.table_count, TABLES.length, '表の数');
+eq(hello.key_count, 62, 'キーの数');
+const status = c.must('STATUS_GET');
+eq(status.battery_right, 80, '右の電池');
+eq(status.battery_left, 65, '左の電池');
+ok((status.flags as number) & 16, '練習の相手の印');
+
+// ---- パラメーターの記述が定義と同じ（C と TypeScript の食い違いが無い）
+const descs: Record<string, number>[] = [];
+for (let start = 0; start < PARAMS.length;) {
+  const r = c.must('PARAM_DESC', { start });
+  const items = r.items as Record<string, number>[];
+  ok(items.length > 0, 'PARAM_DESC が進む');
+  descs.push(...items);
+  start += items.length;
+}
+PARAMS.forEach((p, i) => {
+  const d = descs[i];
+  eq([d.id, d.min, d.max, d.default], [p.id, p.min, p.max, p.default], `パラメーター ${p.name}`);
+});
+
+// ---- 全部を読む
+const values = new Map<number, number>();
+for (let first = 0; ;) {
+  const r = c.must('PARAM_GET_RANGE', { first, last: 0xffff });
+  for (const it of r.items as { id: number; value: number }[]) values.set(it.id, it.value);
+  if (r.next === 0xffff) break;
+  first = r.next as number;
+}
+eq(values.size, PARAMS.length, 'PARAM_GET_RANGE で全部');
+for (const p of PARAMS) eq(values.get(p.id), p.default, `既定の値 ${p.name}`);
+
+// ---- 書く・範囲の外・負の数
+let r = c.call('PARAM_SET', { items: [{ id: ParamId.trackball_cpi, value: 1600 }, { id: ParamId.trackball_rotation_deg, value: -45 }] });
+eq(r.status, Status.OK, 'PARAM_SET');
+eq((r.body.items as { value: number }[]).map((x) => x.value), [1600, -45], 'PARAM_SET の返事の値');
+r = c.call('PARAM_SET', { items: [{ id: ParamId.trackball_cpi, value: 1700 }] });
+eq(r.status, Status.OUT_OF_RANGE, 'CPI の刻みの外');
+const got = c.must('PARAM_GET', { ids: [ParamId.trackball_cpi, ParamId.trackball_rotation_deg, 0x7777] });
+eq((got.items as { id: number; status: number; value: number }[]).map((x) => [x.status, x.value]),
+  [[0, 1600], [0, -45], [Status.NOT_FOUND, 0]], 'PARAM_GET');
+
+// ---- 表の一覧が定義と同じ
+const info = c.must('TABLE_INFO');
+eq((info.tables as Record<string, number>[]).map((t) => [t.id, t.count, t.entry_min, t.entry_max]),
+  TABLES.map((t) => [t.id, t.count, t.entryMin, t.entryMax]), 'TABLE_INFO');
+
+// ---- 既定の表の中身（今の keymap のコンボとマクロ）
+const combo0 = decodeEntry('combo', c.must('TABLE_GET', { table: TableId.combo, index: 0 }).data as Uint8Array);
+eq((combo0.keys as number[]).slice(0, 2), [20, 21], 'コンボ0 のキー');
+eq((combo0.binding as Binding).param1, 0x70029, 'コンボ0 = ESC');
+const macro0 = decodeEntry('macro', c.must('TABLE_GET', { table: TableId.macro, index: 0 }).data as Uint8Array);
+eq((macro0.steps as unknown[]).length, 3, 'マクロ0 は3手順');
+
+// ---- 全部の表で、1件を読んで復号して符号化し直すとバイトが同じ
+for (const t of TABLES) {
+  for (const index of [0, t.count - 1]) {
+    const raw = c.must('TABLE_GET', { table: t.id, index }).data as Uint8Array;
+    eq(Array.from(encodeEntry(t.id, decodeEntry(t.id, raw))), Array.from(raw), `表 ${t.name} #${index} の往復`);
+  }
+}
+
+// ---- 書いて読み戻す
+const newMacro = { wait_ms: 10, tap_ms: 20, step_count: 2, steps: [
+  { kind: 0, binding: { behavior: 0, param1: 0x7000b, param2: 0 } },
+  { kind: 3, binding: { behavior: 0xffff, param1: 100, param2: 0 } }] };
+eq(c.call('TABLE_SET', { table: TableId.macro, index: 5, data: encodeEntry('macro', newMacro) }).status, Status.OK, 'マクロを書く');
+eq(decodeEntry('macro', c.must('TABLE_GET', { table: TableId.macro, index: 5 }).data as Uint8Array), newMacro, 'マクロを読み戻す');
+const badCombo = encodeEntry('combo', { flags: 1, key_count: 2, keys: [3, 99], binding: { behavior: 0, param1: 4, param2: 0 } });
+eq(c.call('TABLE_SET', { table: TableId.combo, index: 3, data: badCombo }).status, Status.OUT_OF_RANGE, '範囲の外のキー');
+const dl = encodeEntry('device_layer', { mode: 3, speed: 0 });
+eq(c.call('TABLE_SET', { table: TableId.device_layer, index: 2, data: dl }).status, Status.OK, '表7 を書く');
+
+// ---- 割り当て
+const behaviors: { id: number; name: string }[] = [];
+for (let start = 0; ;) {
+  const b = c.must('KM_BEHAVIORS', { start });
+  behaviors.push(...(b.items as { id: number; name: string }[]));
+  if (behaviors.length >= (b.total as number)) break;
+  start = behaviors.length;
+}
+ok(behaviors.some((b) => b.name === 'kp') && behaviors.some((b) => b.name === 'conic_macro'), 'behavior の名前');
+const km = c.must('KM_GET', { layer: 0, start: 0, count: 24 });
+eq((km.bindings as Binding[])[0], { behavior: 0, param1: 0x70014, param2: 0 }, 'レイヤー0 の 0番 = Q');
+eq(c.call('KM_SET', { layer: 1, start: 3, bindings: [{ behavior: 0, param1: 0x7001e, param2: 0 }] }).status, Status.OK, 'KM_SET');
+eq((c.must('KM_GET', { layer: 1, start: 3, count: 1 }).bindings as Binding[])[0].param1, 0x7001e, 'KM_SET を読み戻す');
+const li = c.must('KM_LAYER_INFO', { index: 0 });
+eq(li.name, '基本（大西配列）', 'レイヤーの名前（UTF-8）');
+eq(c.call('KM_LAYER_SET_NAME', { index: 4, name: 'アプリ' }).status, Status.OK, 'レイヤーの名前を書く');
+eq(c.must('KM_LAYER_INFO', { index: 4 }).name, 'アプリ', 'レイヤーの名前を読み戻す');
+eq(c.must('KM_LAYER_ADD').index, 8, 'レイヤーを足す');
+
+// ---- 保存 → 書き出し → 新しい相手に入れる
+eq(c.must('STATUS_GET').unsaved_count as number > 0, true, '保存していない変更がある');
+ok((c.must('SAVE').written as number) >= 5, 'SAVE');
+eq(c.must('STATUS_GET').unsaved_count, 0, '保存したら変更なし');
+const blob = c.sim.exportStorage();
+const c2 = await newClient();
+eq(c2.sim.importStorage(blob), true, '保存の中身を入れる');
+eq((c2.must('PARAM_GET', { ids: [ParamId.trackball_cpi] }).items as { value: number }[])[0].value, 1600, '入れた後も CPI 1600');
+eq(decodeEntry('macro', c2.must('TABLE_GET', { table: TableId.macro, index: 5 }).data as Uint8Array), newMacro, '入れた後もマクロ');
+eq(c2.must('KM_LAYER_INFO', { index: 4 }).name, 'アプリ', '入れた後もレイヤーの名前');
+eq(c2.must('KM_LAYER_INFO', { index: 0 }).count, 9, '入れた後もレイヤー9枚');
+
+// ---- 知らせ
+c2.must('PARAM_RESET', { ids: [ParamId.trackball_rotation_deg] }); // 保存した -45 度を戻す
+c2.must('TELEMETRY_SET', { mask: Telemetry.INPUT | Telemetry.KEY, input_interval_ms: 16 });
+c2.events.length = 0;
+c2.sim.advance(20);
+const out = c2.sim.ball(4, -2);
+eq([out.dx, out.dy], [4, -2], 'ボールは等倍');
+c2.sim.key(25, true);
+const evInput = c2.events.find((e) => e.op === Op.EV_INPUT);
+ok(evInput, 'EV_INPUT が来る');
+const ev = decodePayload('EV_INPUT', 'resp', evInput!.payload);
+eq([ev.raw_x, ev.raw_y, ev.cursor_x, ev.cursor_y], [4, -2, 4, -2], 'EV_INPUT の中身');
+const evKey = decodePayload('EV_KEY', 'resp', c2.events.find((e) => e.op === Op.EV_KEY)!.payload);
+eq([evKey.position, evKey.pressed, evKey.key_class], [25, 1, 2], 'EV_KEY（Shift は修飾キー）');
+ok(c2.sim.layerState() & (1 << 7), 'オートマウスレイヤーに入った');
+c2.sim.advance(800);
+ok(!(c2.sim.layerState() & (1 << 7)), '700ms で戻った');
+
+// ---- 知らない命令・壊れた枠
+eq(c.call('HELLO').status, Status.OK, '前置き');
+c.sim.send(Uint8Array.from([1, 2, 3, 0, 0, 9, 9, 0]));
+eq(c.reader.dropped, 0, '相手は壊れた枠に答えない');
+eq(c.call('BT_INFO').status, Status.OK, '壊れた枠の後も答える');
+ok(COMMANDS.every((cmd) => commandDef(cmd.op).name === cmd.name), '命令の表');
+
+await c.sim.close();
+console.log(`wasm 往復のテスト: 確かめ ${checks} 回・全部 OK`);

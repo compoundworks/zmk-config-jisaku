@@ -1,0 +1,303 @@
+# conic — 設定をその場で変える仕組みの芯
+
+キーボード（右手・nRF52840・ZMK v0.3）の中で、Mac のアプリから届く頼み（Conic Link）に答え、割り当て・表・ポインティングの値をその場で効かせる部分。
+ZMK にも Zephyr にも頼らない C11 で書いてあり、同じソースが (1) ファームウェアに組み込まれ、(2) Mac の上で単体テストされ、(3) WebAssembly になってアプリの「練習の相手」になる。
+全体の設計 = `~/ClaudeCodeH/docs/kanagata/_incubator/jisaku-keymap-editor/architecture.md`（4 と 8）。
+
+## 置き場
+
+| 場所 | 中身 |
+|---|---|
+| `schema/conic_link.json` | 定義の正（命令・status・パラメーター・表・知らせ・機能の印） |
+| `tools/gen.py` | 定義から C のヘッダー・TypeScript・この README の下半分を作る（Python 3 の標準ライブラリだけ） |
+| `tools/keymap_to_c.py` | `config/jisaku.keymap` を読み、練習の相手の初期の割り当てを C の表にする |
+| `tools/templates/codec.ts` | TypeScript の符号化と復号の元（gen.py が `gen/ts/codec.ts` へ写す） |
+| `core/include/conic/conic.h` `frame.h` | 芯の公開ヘッダー（HAL もここ） |
+| `core/src/*.c` | 芯の実装（枠・命令・置き場・ポインティング・知らせ・固定小数点） |
+| `core/gen/conic_schema.h` | 作った物（コミットする） |
+| `gen/ts/conic_schema.ts` `codec.ts` | 作った TypeScript（型・番号・範囲・命令の payload と表の1件の符号化と復号） |
+| `gen/ts/sim.ts` | 練習の相手を読み込む小さな TypeScript（手で書いた物・`open/close/send/onBytes`） |
+| `sim/` | 練習の相手（芯＋偽物のキーボード）。`sim/gen/keymap_default.c` は作った物 |
+| `tests/` | Mac の上の単体テスト（C）と、wasm を Node で読む往復のテスト |
+
+## 使い方
+
+```
+make gen     定義から作り直す（keymap の表も）
+make check   作った物が定義・keymap と合っているかだけ確かめる
+make test    C の単体テスト ＋ wasm の往復のテスト（Node 22）
+make sim     build/conic-sim を作り、見本の台本 sim/scripts/demo.txt を流す
+make wasm    build/conic-core.wasm
+```
+
+- C のコンパイラ = `cc`（警告は `-Wall -Wextra -Wpedantic -Werror`）。wasm = `/opt/homebrew/opt/llvm/bin/clang --target=wasm32`（`wasm-ld` は `brew install lld`）。
+- `keymap_to_c.py` は ZMK のヘッダーを使う（`ZMK_APP`、無ければ `~/conic-fw/zmk/app`。Zephyr は `ZEPHYR_BASE`、無ければその隣の `zephyr`）。作った `sim/gen/keymap_default.c` はコミットする前提なので、普段の `make test` には ZMK は要らない。
+- 定義を変えたら `make gen`。番号は一度決めたら変えない・使い回さない。消す時は残して使わない。
+
+## 練習の相手
+
+- `build/conic-sim` … 標準入力から枠を読み、標準出力へ枠を書く（時刻は実時間）。`--script FILE` で、時刻つきの偽の入力（`ball dx dy`・`pad dx dy`・`stick x y`・`enc 0|1 steps`・`key pos down|up`・`layer n on|off`・`param 0xID value`・`tick`）を流し、出た物を文字で書く。
+- `build/conic-core.wasm` … libc 無し。外へ出す関数は下の通り。受け渡しは `conic_sim_buffer()` が返す番地の置き場（256 KiB）を通す。
+
+| 関数 | 中身 |
+|---|---|
+| `conic_sim_init()` | 初め（保存は空・既定の値） |
+| `conic_sim_buffer()` `conic_sim_buffer_size()` | 受け渡しの置き場 |
+| `conic_sim_rx(len)` | 置き場の先頭 len バイトを相手に入れる |
+| `conic_sim_tx_take()` | 相手が送り出したバイトを置き場へ写し、長さを返す |
+| `conic_sim_advance(ms)` `conic_sim_now()` | 時刻を進める（10ms ごとに tick）・今の時刻 |
+| `conic_sim_ball(dx,dy)` `conic_sim_pad(dx,dy)` `conic_sim_stick(x,y)` | 偽の入力（スティックは真ん中からのずれ mV） |
+| `conic_sim_key(pos,pressed)` `conic_sim_encoder(i,steps)` `conic_sim_layer(n,on)` | キー・エンコーダー（返す値 = (向き+1)<<8 \| 回数）・レイヤー |
+| `conic_sim_layer_state()` `conic_sim_last_out(dev)` | 今のレイヤー・最後のポインティングの結果 |
+| `conic_sim_storage_export()` `conic_sim_storage_import(len)` | 保存の中身の書き出しと読み込み（ページを開き直しても残すため。形 = `"CNS1"` + 件数 u16 + {key u32, len u16, data}） |
+
+偽物のキーボード: 62キー・レイヤー8枚＋空き4枚（`jisaku.keymap` と同じ割り当て・名前）・コンボ3つ・マクロ3つ・behavior 24個・右手 USB・左手つながっている・電池 右 80%／左 65%・Bluetooth の0番を覚えている。再起動の命令は 100ms 後に「保存から立ち上げ直す」まねをする。
+
+## ZMK につなぐ人へ
+
+芯を呼ぶ所:
+
+| 何が起きたら | 呼ぶ物 |
+|---|---|
+| 起動 | `conic_init(&core, &hal, &board_defaults)`（`hal.storage_read` があれば中で保存を読む。Zephyr の settings のように読めた物が届く形なら `conic_storage_put()` を1件ずつ） |
+| USB CDC-ACM／GATT からバイトが来た | `conic_rx()` |
+| トラックボール・トラックパッドの動き | `conic_pointing_input()` → 出た `dx dy wheel hwheel` と向きのキーを送る |
+| トラックパッドのドライバーのスクロール | `conic_pointing_scroll_input()` |
+| スティック（左手から届く） | `conic_stick_input()` |
+| ローラー・横回しホイール | `conic_encoder_input()` → `conic_encoder_binding()` で割り当てを引いて n 回押す |
+| キーの押し離し | `conic_on_key(pos, pressed, key_class)`（key_class = 文字など／クリック／修飾キー／レイヤー） |
+| レイヤーが変わった | `conic_on_layer_state()` |
+| 10ms ごと（`conic_next_tick_ms()` が 0 なら止めてよい） | `conic_tick()` → 慣性スクロールの出力を送る |
+| AIM・速くするキー | `conic_pointing_set_modifiers()` |
+
+HAL（`conic_hal`・NULL の関数は「この版には無い機能」と答える）:
+`tx`・`now_ms`（必須）／`storage_read`・`storage_write`・`storage_delete`／`behavior_count`・`behavior_info`・`km_get`・`km_set`・`layer_count`・`layer_info`・`layer_set_name`・`layer_move`・`layer_add`・`layer_remove`・`km_save`・`km_discard`・`km_has_unsaved`・`km_factory_reset`／`layer_state`・`layer_activate`・`layer_deactivate`／`device_status`・`reboot`・`bt_select`・`bt_clear`・`bt_info`・`output_select`／`param_changed`・`table_changed`。ほかに `caps`（機能の印）。
+
+決まり:
+- 保存の鍵: パラメーター = `0x01000000 | 番号`（4 バイト）、表 = `0x02000000 | 表 << 16 | 位置`。SAVE は変わったパラメーターと変わった1件だけを書く。割り当ては `km_save` に任せる。
+- `reboot` は返事を送り終えてから行うよう、少し遅らせて予約する（芯は `reboot` を呼んだ後に返事を送る）。
+- 左手のスティックのドライバーは、芯が遊び・範囲・反転・割り算を受け持つので「真ん中からのずれ（mV）をそのまま」送る設定にする（`mv-deadzone = <0>`・`scale-multiplier = <1>`・`scale-divisor = <1>`・`invert` 無し・`mv-min-max` は大きく）。反転は芯のパラメーター（既定で入）。
+- 1つの `conic_core` は1つのスレッドから呼ぶ。RAM は約 14 KB（Cortex-M4 で `sizeof(conic_core)` = 14264）、コードと定数は約 20 KB（`-Os`）。
+
+## 自分で決めた事（設計書に書いていない細部）
+
+- **命令の番号**: まとまりごとに 16 ずつ空ける（あいさつ 0x01〜・パラメーター 0x10〜・保存 0x20〜・割り当て 0x30〜・表 0x40〜・知らせ 0x50〜〔知らせ自体は 0x58〜〕・本体 0x60〜）。
+- **1回に運ぶ数**: PARAM_GET／SET は最大 32 件、KM_GET／SET は最大 24 個、PARAM_DESC と KM_BEHAVIORS は「start 番目から入るだけ」で、続きは start を進めて頼む。KM_LAYER_INFO は 1 枚ずつ（日本語の名前が長いと 256 バイトに入らないため）。
+- **失敗した時の返事**: payload を付けない。ただし PARAM_SET・PARAM_RESET・SAVE は項目ごとの結果を付け、全体の status は最初の失敗。
+- **空の割り当て** = behavior 0xFFFF。**マクロ**は1件に最大 20 手順（1件 = 5 + 11×手順 ≦ 225 バイト・長さが変わる）。待つ手順は種類 3 で param1 が ms。
+- **TABLE_CLEAR** は定義の「空の1件」にする（板の既定には戻さない）。板の既定（今のコンボ・マクロ・エンコーダー）へ戻すのは FACTORY_RESET。表の「変わった」は書いた事で決まる（同じ値を書いても変更 1 件と数える）。
+- **定義のハッシュ** = 定義の JSON を「鍵の順に並べ・空白なし・UTF-8」にした物の FNV-1a 32。
+- **パラメーターの印**: bit0 = 左手にも届ける、bit1 = 再起動が要る（今は無し）。
+- **既定の値**（今のファームウェアと同じ動き）: トラックボール 等倍・CPI 800・オートマウスレイヤー 入（レイヤー7・700ms）・スクロールは 8 カウントで1目盛り（レイヤー6だけ、表7で）。スティック 普段スクロール・レイヤー6でカーソル・反転 入・範囲 1600mV・内側の遊び 75‰（= 120/1600）。スリープ 30 分・省電力 30 秒・2回押し 200ms・コンボ 50ms・ワンショット 1000ms・長押し `&mt` = balanced 200/150・`&lt` = tap-preferred 200/150。
+- **ポインティングの順**: 入／切 → 入れ替え → 反転 → 回転 → 左右上下の倍率 → なめらかさ → 加速 → 使い道（表7で一番上の効いているレイヤーの上書き）→ カーソルの速さ／スクロール／キー入力。中は Q8（1/256 カウント）で持ち、出す時に余りを持ち越す。トラックボールの既定は ZMK の scaler（track-remainders）とビット単位で同じ結果。
+- **なめらかさ** 1〜3 = 溜めた分の 1/2・1/3・1/4 ずつ出す（合計は変わらない。残りは止めて 20ms 後の tick で出す）。
+- **加速の曲線**の8点の速さ = 0・250・500・1000・2000・4000・8000・16000 カウント/秒。間は直線でつなぐ。
+- **縦か横だけにする**はスクロールの時だけ効く。AIM と速くするキーはカーソル・スクロール・キー入力の全部に掛かる。
+- **トラックボールのキー入力**: 「スクロールの量」のカウントごとに上下左右のキーを1回押して離す（1回の動きで最大4回）。
+- **慣性スクロール**: 止めてから 50〜150ms の間に、毎秒 15 目盛り以上で動いていたら始まる。10ms ごとに 0.85／0.92／0.96 倍（滑る長さ 0／1／2）。毎秒 4 目盛りを切るか、キーを押すか、また動かすと止まる。
+- **スティック**: 入力は左手のドライバーの「真ん中からのずれ mV」。軸ごとに `(|ずれ| − 範囲×内側の遊び) ÷ (範囲 − 範囲×外側の遊び)` で 0〜1000 にし（今のドライバーと同じ計算）、曲線（指数）を掛ける。範囲の左右上下は「カーソルがそちらへ動く側」。いっぱいに倒すと 50ms ごとに 1600/300 カウント（今と同じ速さ）。時間で割るので読み取りの間が変わっても速さは同じ。
+- **スティックのキー入力**: 倒し具合（縦横の大きい方）がしきい値を越えたら押し、しきい値 −100‰ を下回ったら離す。向きは境目から 8 度越えるまで変えない。
+- **エンコーダー**: ばたつき止め = 前の1カチから ms 以内の逆向きを捨てる。速く回す = 80ms 以内に続いたカチを数え、1 + 続いた数/2 倍（上限は「増える上限」）。逆向きにしたら溜まりを捨てる。
+- **オートマウスレイヤー**（トラックボールとトラックパッドで別々）: しきい値 = 200ms 以内の動きの合計（|dx|+|dy|）がこれを越えたら入る（0 = 少しでも動けば）。「打った直後は入らない」と「文字のキーですぐ戻る」は文字などのキーだけを数える（修飾キー・レイヤーのキー・クリックは数えない）。クリックのキーを押している間は戻らず、押した時と離した時から数え直す。使い道がスクロールの時は入らない（今の ZMK の設定でもレイヤー6の上書きでは temp_layer を通らない）。
+- **知らせ**: EV_INPUT は間（既定と最短 16ms）の分を足し合わせて送る（スティックは最後の値）。EV_STATUS は中身が変わった時だけ（起動からの時間は比べない）、命令の後と tick で見る。EV_KEY・EV_ENCODER はすぐ送る。EV_LOG は 251 文字まで。
+- **HELLO の機能の印**: TABLES と TELEMETRY はいつも立つ。KEYMAP・LAYER_EDIT・BLUETOOTH は HAL に関数があれば立つ。残りは `hal.caps`。
+- **練習の相手の behavior**: kp mt lt mo tog to sl sk trans none mkp msc mmv bt out sys_reset bootloader caps_word key_repeat conic_macro conic_tap_dance conic_mod_morph conic_aim conic_boost（この順が番号）。keymap の `&m_paren` などは `conic_macro`（param1 = マクロの位置）にした。
+
+## テスト
+
+`tests/test_*.c`（62 本）: 枠の往復と壊れた入力・全部の命令の正常と異常・パラメーターの範囲と保存と捨てると出荷時に戻す・表の検査・ポインティング（既定で等倍、レイヤー6で ZMK の scaler と同じ 1/8、回転・反転・加速・余りの持ち越し・縦か横だけ・慣性・なめらかさ）・スティック（今のドライバーとの一致・遊び・曲線・範囲の端・キー入力のばたつき）・エンコーダー・オートマウスレイヤー・知らせの間引き。
+`tests/wasm_roundtrip.test.ts`: wasm を Node で読み、作った TypeScript の符号化で HELLO から表の読み書き・保存の書き出しと読み込み・知らせまで往復する。
+
+<!-- gen.py: ここから下は定義から作る。手で直さない -->
+
+定義のハッシュ `0x7E573B88`・決まりの版 1・命令 34・パラメーター 126・表 9
+
+### 命令
+
+| 番号 | 名前 | 意味 | 頼み | 返事 |
+|---|---|---|---|---|
+| 0x01 | HELLO | あいさつ | なし | protocol_version u16, schema_hash u32, fw_major u8, fw_minor u8, fw_patch u8, capabilities u32, param_count u16, table_count u8, key_count u8, layer_capacity u8, behavior_count u16, max_payload u16 |
+| 0x02 | STATUS_GET | 状態 | なし | flags u8, top_layer u8, layer_state u32, output u8, bt_profile u8, battery_right u8, battery_left u8, unsaved_count u16, uptime_ms u32 |
+| 0x10 | PARAM_DESC | パラメーターの記述（start 番目から入るだけ） | start u16 | total u16, items[u8 個]{id u16, type u8, flags u8, min i32, max i32, default i32} |
+| 0x11 | PARAM_GET | パラメーターを読む（番号を並べる・最大 32） | ids[u8 個]{id u16} | items[u8 個]{id u16, status u8, value i32} |
+| 0x12 | PARAM_GET_RANGE | 番号の範囲を読む（入り切らない分は next から） | first u16, last u16 | next u16, items[u8 個]{id u16, value i32} |
+| 0x13 | PARAM_SET | パラメーターを書く（すぐ効く・最大 32） | items[u8 個]{id u16, value i32} | items[u8 個]{id u16, status u8, value i32} |
+| 0x14 | PARAM_RESET | 既定の値に戻す（今の値だけ。0 件 = 全部） | ids[u8 個]{id u16} | count u16 |
+| 0x20 | SAVE | キーボードに保存（変わった物だけ書く） | なし | written u16 |
+| 0x21 | DISCARD | 保存した時の状態へ戻す | なし | restored u16 |
+| 0x22 | FACTORY_RESET | 出荷時に戻す（範囲を選ぶ） | scope u32 | なし |
+| 0x30 | KM_BEHAVIORS | behavior の一覧（start 番目から入るだけ） | start u16 | total u16, items[u8 個]{id u16, param_count u8, name str8} |
+| 0x31 | KM_GET | 割り当てを読む（最大 24 個） | layer u8, start u8, count u8 | layer u8, start u8, bindings[u8 個]{binding binding} |
+| 0x32 | KM_SET | 割り当てを書く（すぐ効く・最大 24 個） | layer u8, start u8, bindings[u8 個]{binding binding} | なし |
+| 0x33 | KM_LAYER_INFO | レイヤー1枚の情報 | index u8 | count u8, capacity u8, index u8, id u8, name str8 |
+| 0x34 | KM_LAYER_SET_NAME | レイヤーの名前 | index u8, name str8 | なし |
+| 0x35 | KM_LAYER_MOVE | レイヤーの並びを変える | from u8, to u8 | なし |
+| 0x36 | KM_LAYER_ADD | レイヤーを足す | なし | index u8 |
+| 0x37 | KM_LAYER_REMOVE | レイヤーを消す | index u8 | なし |
+| 0x40 | TABLE_INFO | 表の一覧 | なし | tables[u8 個]{id u8, count u16, entry_min u16, entry_max u16} |
+| 0x41 | TABLE_GET | 表の1件を読む | table u8, index u16 | table u8, index u16, data bytes |
+| 0x42 | TABLE_SET | 表の1件を書く（すぐ効く） | table u8, index u16, data bytes | なし |
+| 0x43 | TABLE_CLEAR | 表の1件を空にする（0xFFFF = 全部） | table u8, index u16 | なし |
+| 0x50 | TELEMETRY_SET | 流す知らせを選ぶ | mask u32, input_interval_ms u16 | mask u32, input_interval_ms u16 |
+| 0x58 | EV_STATUS | 状態の変化（STATUS_GET と同じ形） | （知らせ） | STATUS_GET と同じ |
+| 0x59 | EV_INPUT | 入力機器の生の動きと計算後（間の分を足し合わせる） | （知らせ） | device u8, t_ms u32, samples u8, raw_x i16, raw_y i16, cursor_x i16, cursor_y i16, wheel i16, hwheel i16, mode u8, speed u16 |
+| 0x5A | EV_KEY | キーの押し離し | （知らせ） | t_ms u32, position u8, pressed u8, key_class u8 |
+| 0x5B | EV_STICK | スティックの生の値と正規化した値 | （知らせ） | t_ms u32, raw_x i16, raw_y i16, norm_x i16, norm_y i16 |
+| 0x5C | EV_ENCODER | エンコーダー（生のカチと出した回数） | （知らせ） | t_ms u32, encoder u8, raw_steps i8, direction i8, count u8 |
+| 0x5D | EV_LOG | 記録 | （知らせ） | t_ms u32, level u8, text bytes |
+| 0x60 | REBOOT | 再起動・書き込み待ち | target u8, mode u8 | なし |
+| 0x61 | BT_SELECT | Bluetooth のつなぎ先を選ぶ | profile u8 | なし |
+| 0x62 | BT_CLEAR | Bluetooth のつなぎ先を消す（0xFF = 全部） | profile u8 | なし |
+| 0x63 | BT_INFO | Bluetooth のつなぎ先の一覧 | なし | active u8, profiles[u8 個]{connected u8, bonded u8, addr0 u8, addr1 u8, addr2 u8, addr3 u8, addr4 u8, addr5 u8} |
+| 0x64 | OUTPUT_SELECT | 出し先（USB／Bluetooth） | output u8 | なし |
+
+### status
+
+0 OK / 1 UNKNOWN_OP / 2 BAD_ARGS / 3 OUT_OF_RANGE / 4 NOT_FOUND / 5 BUSY / 6 NO_SPACE / 7 UNSUPPORTED / 8 PERIPHERAL_UNREACHABLE / 9 INTERNAL / 10 STORAGE
+
+### パラメーター
+
+| 番号 | 名前 | 意味 | 最小 | 最大 | 既定 | 単位 |
+|---|---|---|---|---|---|---|
+| 0x0100 | system_sleep_timeout_min | スリープまでの時間（0 = しない） | 0 | 240 | 30 | min |
+| 0x0101 | system_idle_timeout_s | 何もしないと省電力に入るまで | 5 | 3600 | 30 | s |
+| 0x0200 | typing_tap_dance_term_ms | 2回押しの間 | 50 | 1000 | 200 | ms |
+| 0x0201 | typing_combo_timeout_ms | コンボの同時とみなす間の既定 | 10 | 500 | 50 | ms |
+| 0x0202 | typing_sticky_release_ms | ワンショットが切れるまで | 100 | 10000 | 1000 | ms |
+| 0x1000 | trackball_enabled | 入／切 | 0 | 1 | 1 |  |
+| 0x1001 | trackball_swap_xy | 縦横の入れ替え | 0 | 1 | 0 |  |
+| 0x1002 | trackball_invert_x | 左右の反転 | 0 | 1 | 0 |  |
+| 0x1003 | trackball_invert_y | 上下の反転 | 0 | 1 | 0 |  |
+| 0x1004 | trackball_rotation_deg | 回転（度） | -180 | 180 | 0 | deg |
+| 0x1005 | trackball_scale_x | 左右の倍率 | 10 | 10000 | 1000 | permille |
+| 0x1006 | trackball_scale_y | 上下の倍率 | 10 | 10000 | 1000 | permille |
+| 0x1007 | trackball_smoothing | なめらかさ（0〜3） | 0 | 3 | 0 |  |
+| 0x1008 | trackball_accel_enabled | 加速 | 0 | 1 | 0 |  |
+| 0x1010 | trackball_accel_0 | 加速の曲線 0 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1011 | trackball_accel_1 | 加速の曲線 250 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1012 | trackball_accel_2 | 加速の曲線 500 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1013 | trackball_accel_3 | 加速の曲線 1000 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1014 | trackball_accel_4 | 加速の曲線 2000 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1015 | trackball_accel_5 | 加速の曲線 4000 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1016 | trackball_accel_6 | 加速の曲線 8000 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1017 | trackball_accel_7 | 加速の曲線 16000 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1020 | trackball_cursor_speed | カーソルの速さ | 10 | 10000 | 1000 | permille |
+| 0x1021 | trackball_scroll_counts | スクロールの量（何カウントで1目盛り） | 1 | 256 | 8 | count |
+| 0x1022 | trackball_scroll_invert_v | スクロールの向き（縦） | 0 | 1 | 0 |  |
+| 0x1023 | trackball_scroll_invert_h | スクロールの向き（横） | 0 | 1 | 0 |  |
+| 0x1024 | trackball_axis_lock | 縦か横だけにする（スクロールの時） | 0 | 1 | 0 |  |
+| 0x1025 | trackball_inertia | 慣性スクロール | 0 | 1 | 0 |  |
+| 0x1026 | trackball_inertia_glide | 滑る長さ（0〜2） | 0 | 2 | 1 |  |
+| 0x1027 | trackball_aim_speed | AIM の倍率 | 50 | 1000 | 250 | permille |
+| 0x1028 | trackball_boost_speed | 速くするキーの倍率 | 1000 | 8000 | 2000 | permille |
+| 0x1029 | trackball_mode | 普段の使い道 | 0 | 3 | 0 |  |
+| 0x1030 | trackball_am_enabled | オートマウスレイヤー 入／切 | 0 | 1 | 1 |  |
+| 0x1031 | trackball_am_layer | 入るレイヤー | 0 | 11 | 7 |  |
+| 0x1032 | trackball_am_timeout_ms | 止めてから戻るまで | 100 | 10000 | 700 | ms |
+| 0x1033 | trackball_am_prior_idle_ms | 打った直後は入らない | 0 | 2000 | 0 | ms |
+| 0x1034 | trackball_am_threshold | 動かす量のしきい値 | 0 | 1000 | 0 | count |
+| 0x1035 | trackball_am_exit_on_key | 文字のキーを押すとすぐ戻る | 0 | 1 | 0 |  |
+| 0x1040 | trackball_cpi | CPI | 200 | 3200 | 800 | cpi（刻み 200） |
+| 0x1100 | trackpad_enabled | 入／切 | 0 | 1 | 1 |  |
+| 0x1101 | trackpad_swap_xy | 縦横の入れ替え | 0 | 1 | 0 |  |
+| 0x1102 | trackpad_invert_x | 左右の反転 | 0 | 1 | 0 |  |
+| 0x1103 | trackpad_invert_y | 上下の反転 | 0 | 1 | 0 |  |
+| 0x1104 | trackpad_rotation_deg | 回転（度） | -180 | 180 | 0 | deg |
+| 0x1105 | trackpad_scale_x | 左右の倍率 | 10 | 10000 | 1000 | permille |
+| 0x1106 | trackpad_scale_y | 上下の倍率 | 10 | 10000 | 1000 | permille |
+| 0x1107 | trackpad_smoothing | なめらかさ（0〜3） | 0 | 3 | 0 |  |
+| 0x1108 | trackpad_accel_enabled | 加速 | 0 | 1 | 0 |  |
+| 0x1110 | trackpad_accel_0 | 加速の曲線 0 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1111 | trackpad_accel_1 | 加速の曲線 250 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1112 | trackpad_accel_2 | 加速の曲線 500 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1113 | trackpad_accel_3 | 加速の曲線 1000 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1114 | trackpad_accel_4 | 加速の曲線 2000 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1115 | trackpad_accel_5 | 加速の曲線 4000 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1116 | trackpad_accel_6 | 加速の曲線 8000 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1117 | trackpad_accel_7 | 加速の曲線 16000 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1120 | trackpad_cursor_speed | カーソルの速さ | 10 | 10000 | 1000 | permille |
+| 0x1121 | trackpad_scroll_counts | スクロールの量（何カウントで1目盛り） | 1 | 256 | 1 | count |
+| 0x1122 | trackpad_scroll_invert_v | スクロールの向き（縦） | 0 | 1 | 0 |  |
+| 0x1123 | trackpad_scroll_invert_h | スクロールの向き（横） | 0 | 1 | 0 |  |
+| 0x1124 | trackpad_axis_lock | 縦か横だけにする（スクロールの時） | 0 | 1 | 0 |  |
+| 0x1125 | trackpad_inertia | 慣性スクロール | 0 | 1 | 0 |  |
+| 0x1126 | trackpad_inertia_glide | 滑る長さ（0〜2） | 0 | 2 | 1 |  |
+| 0x1127 | trackpad_aim_speed | AIM の倍率 | 50 | 1000 | 250 | permille |
+| 0x1128 | trackpad_boost_speed | 速くするキーの倍率 | 1000 | 8000 | 2000 | permille |
+| 0x1129 | trackpad_mode | 普段の使い道 | 0 | 3 | 0 |  |
+| 0x1130 | trackpad_am_enabled | オートマウスレイヤー 入／切 | 0 | 1 | 0 |  |
+| 0x1131 | trackpad_am_layer | 入るレイヤー | 0 | 11 | 7 |  |
+| 0x1132 | trackpad_am_timeout_ms | 止めてから戻るまで | 100 | 10000 | 700 | ms |
+| 0x1133 | trackpad_am_prior_idle_ms | 打った直後は入らない | 0 | 2000 | 0 | ms |
+| 0x1134 | trackpad_am_threshold | 動かす量のしきい値 | 0 | 1000 | 0 | count |
+| 0x1135 | trackpad_am_exit_on_key | 文字のキーを押すとすぐ戻る | 0 | 1 | 0 |  |
+| 0x1140 | trackpad_tap_to_click | タップでクリック | 0 | 1 | 1 |  |
+| 0x1141 | trackpad_typing_block_ms | 打っている間は止める（0 = 止めない） | 0 | 2000 | 0 | ms |
+| 0x1142 | trackpad_two_finger_scroll | 2本指スクロールの速さ | 10 | 10000 | 1000 | permille |
+| 0x1200 | stick_enabled | 入／切 | 0 | 1 | 1 |  |
+| 0x1201 | stick_swap_xy | 縦横の入れ替え | 0 | 1 | 0 |  |
+| 0x1202 | stick_invert_x | 左右の反転 | 0 | 1 | 1 |  |
+| 0x1203 | stick_invert_y | 上下の反転 | 0 | 1 | 1 |  |
+| 0x1204 | stick_rotation_deg | 回転（度） | -180 | 180 | 0 | deg |
+| 0x1205 | stick_scale_x | 左右の倍率 | 10 | 10000 | 1000 | permille |
+| 0x1206 | stick_scale_y | 上下の倍率 | 10 | 10000 | 1000 | permille |
+| 0x1207 | stick_smoothing | なめらかさ（0〜3） | 0 | 3 | 0 |  |
+| 0x1208 | stick_accel_enabled | 加速 | 0 | 1 | 0 |  |
+| 0x1210 | stick_accel_0 | 加速の曲線 0 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1211 | stick_accel_1 | 加速の曲線 250 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1212 | stick_accel_2 | 加速の曲線 500 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1213 | stick_accel_3 | 加速の曲線 1000 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1214 | stick_accel_4 | 加速の曲線 2000 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1215 | stick_accel_5 | 加速の曲線 4000 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1216 | stick_accel_6 | 加速の曲線 8000 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1217 | stick_accel_7 | 加速の曲線 16000 カウント/秒 | 100 | 10000 | 1000 | permille |
+| 0x1220 | stick_cursor_speed | カーソルの速さ | 10 | 10000 | 1000 | permille |
+| 0x1221 | stick_scroll_counts | スクロールの量（何カウントで1目盛り） | 1 | 256 | 1 | count |
+| 0x1222 | stick_scroll_invert_v | スクロールの向き（縦） | 0 | 1 | 0 |  |
+| 0x1223 | stick_scroll_invert_h | スクロールの向き（横） | 0 | 1 | 0 |  |
+| 0x1224 | stick_axis_lock | 縦か横だけにする（スクロールの時） | 0 | 1 | 0 |  |
+| 0x1225 | stick_inertia | 慣性スクロール | 0 | 1 | 0 |  |
+| 0x1226 | stick_inertia_glide | 滑る長さ（0〜2） | 0 | 2 | 1 |  |
+| 0x1227 | stick_aim_speed | AIM の倍率 | 50 | 1000 | 250 | permille |
+| 0x1228 | stick_boost_speed | 速くするキーの倍率 | 1000 | 8000 | 2000 | permille |
+| 0x1229 | stick_mode | 普段の使い道 | 0 | 3 | 1 |  |
+| 0x1240 | stick_center_x_mv | 真ん中のずれ（横） | -800 | 800 | 0 | mV |
+| 0x1241 | stick_center_y_mv | 真ん中のずれ（縦） | -800 | 800 | 0 | mV |
+| 0x1242 | stick_range_left_mv | 範囲（左・カーソルが左へ動く側。invert_x が入なら生の x がプラスの側） | 100 | 3300 | 1600 | mV |
+| 0x1243 | stick_range_right_mv | 範囲（右） | 100 | 3300 | 1600 | mV |
+| 0x1244 | stick_range_up_mv | 範囲（上・カーソルが上へ動く側。invert_y が入なら生の y がプラスの側） | 100 | 3300 | 1600 | mV |
+| 0x1245 | stick_range_down_mv | 範囲（下） | 100 | 3300 | 1600 | mV |
+| 0x1246 | stick_inner_deadzone | 内側の遊び（範囲に対して） | 0 | 500 | 75 | permille |
+| 0x1247 | stick_outer_deadzone | 外側の遊び | 0 | 500 | 0 | permille |
+| 0x1248 | stick_curve | 曲線（指数・1000 = まっすぐ） | 200 | 5000 | 1000 | permille |
+| 0x1249 | stick_recenter_on_boot | 電源を入れた時に真ん中を取り直す | 0 | 1 | 0 |  |
+| 0x124A | stick_key_directions | キー入力の向きの数（4／8） | 4 | 8 | 4 | （刻み 4） |
+| 0x124B | stick_key_threshold | キー入力になる倒し具合 | 100 | 1000 | 500 | permille |
+| 0x2000 | roller_enabled | 入／切 | 0 | 1 | 1 |  |
+| 0x2001 | roller_invert | 向きの反転 | 0 | 1 | 0 |  |
+| 0x2002 | roller_debounce_ms | ばたつき止め | 0 | 100 | 0 | ms |
+| 0x2003 | roller_detents | 何カチで1回出すか | 1 | 10 | 1 | count |
+| 0x2004 | roller_accel | 速く回すと増える | 0 | 1 | 0 |  |
+| 0x2005 | roller_accel_max | 増える上限（倍） | 1 | 10 | 4 |  |
+| 0x2100 | wheel_enabled | 入／切 | 0 | 1 | 1 |  |
+| 0x2101 | wheel_invert | 向きの反転 | 0 | 1 | 0 |  |
+| 0x2102 | wheel_debounce_ms | ばたつき止め | 0 | 100 | 0 | ms |
+| 0x2103 | wheel_detents | 何カチで1回出すか | 1 | 10 | 1 | count |
+| 0x2104 | wheel_accel | 速く回すと増える | 0 | 1 | 0 |  |
+| 0x2105 | wheel_accel_max | 増える上限（倍） | 1 | 10 | 4 |  |
+
+### 表
+
+| 番号 | 名前 | 意味 | 件数 | 1件のバイト | 1件の並び（offset:名前 型） |
+|---|---|---|---|---|---|
+| 1 | combo | コンボ | 32 | 28 | 0:flags u8 / 1:key_count u8 / 2:keys u8[8] / 10:binding binding / 20:timeout_ms u16 / 22:prior_idle_ms u16 / 24:layers u32 |
+| 2 | macro | マクロ | 32 | 5〜225 | 0:wait_ms u16 / 2:tap_ms u16 / 4:step_count u8 / 5:steps[step_count]{kind u8 binding binding} |
+| 3 | hold_tap | 長押しの設定 | 8 | 7 | 0:flavor u8 / 1:tapping_term_ms u16 / 3:quick_tap_ms u16 / 5:prior_idle_ms u16 |
+| 4 | key_timing | キーごとの時間 | 62 | 2 | 0:tapping_term_ms u16 |
+| 5 | tap_dance | 2回押し | 16 | 32 | 0:tap1 binding / 10:tap2 binding / 20:tap3 binding / 30:term_ms u16 |
+| 6 | mod_morph | Shift で別の文字 | 16 | 22 | 0:flags u8 / 1:mods u8 / 2:normal binding / 12:morphed binding |
+| 7 | device_layer | 入力機器×レイヤーの動き | 36（device * LAYER_CAPACITY + layer） | 3 | 0:mode u8 / 1:speed u16 |
+| 8 | stick_keys | スティックのキー入力 | 12 | 80 | 0:dirs binding[8] |
+| 9 | encoder_layer | エンコーダー×レイヤー | 24（encoder * LAYER_CAPACITY + layer） | 20 | 0:cw binding / 10:ccw binding |
+
+<!-- gen.py: ここまで -->

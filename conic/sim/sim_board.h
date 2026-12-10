@@ -1,0 +1,109 @@
+/*
+ * 練習の相手の偽物のキーボード（conic core の HAL をメモリの上で実装した物）。
+ * 62キー・レイヤー8枚（＋空き4枚）・今の keymap と同じ割り当て・コンボ3つ・マクロ3つ・
+ * 右手 USB・左手つながっている・電池 右 80%／左 65%・メモリの上の保存。
+ * libc は string.h だけ（WebAssembly でも動く）。
+ */
+#ifndef CONIC_SIM_BOARD_H
+#define CONIC_SIM_BOARD_H
+
+#include "conic/conic.h"
+
+typedef struct {
+    uint16_t id;
+    uint8_t param_count;
+    const char *name;
+} conic_sim_behavior;
+
+#define CONIC_SIM_BEHAVIOR_COUNT 24
+#define CONIC_SIM_BEH_KP 0
+#define CONIC_SIM_BEH_MT 1
+#define CONIC_SIM_BEH_LT 2
+#define CONIC_SIM_BEH_MO 3
+#define CONIC_SIM_BEH_TOG 4
+#define CONIC_SIM_BEH_TO 5
+#define CONIC_SIM_BEH_TRANS 8
+#define CONIC_SIM_BEH_NONE 9
+#define CONIC_SIM_BEH_MKP 10
+#define CONIC_SIM_BEH_AIM 22
+#define CONIC_SIM_BEH_BOOST 23
+
+extern const conic_sim_behavior conic_sim_behaviors[CONIC_SIM_BEHAVIOR_COUNT];
+extern const uint8_t conic_sim_default_layer_count;
+extern const char *const conic_sim_default_layer_names[CONIC_LAYER_CAPACITY];
+extern const conic_binding conic_sim_default_keymap[CONIC_LAYER_CAPACITY][CONIC_KEY_COUNT];
+extern const conic_board_defaults conic_sim_board_defaults;
+
+#define CONIC_SIM_SLOTS 512
+#define CONIC_SIM_SLOT_BYTES 640
+#define CONIC_SIM_NAME_MAX 48
+#define CONIC_SIM_TX_CAP 65536
+
+/* 保存の鍵（割り当ては keymap の側＝この偽物が持つ） */
+#define CONIC_SIM_KEY_LAYER(i) (0x03000000u | (uint32_t)(i))
+#define CONIC_SIM_KEY_LAYER_META 0x03000100u
+
+typedef struct {
+    uint32_t key;
+    uint16_t len;
+    uint8_t used;
+    uint8_t data[CONIC_SIM_SLOT_BYTES];
+} conic_sim_slot;
+
+typedef struct {
+    uint8_t count;
+    uint8_t ids[CONIC_LAYER_CAPACITY];
+    char names[CONIC_LAYER_CAPACITY][CONIC_SIM_NAME_MAX];
+    uint8_t name_len[CONIC_LAYER_CAPACITY];
+    conic_binding km[CONIC_LAYER_CAPACITY][CONIC_KEY_COUNT];
+} conic_sim_keymap;
+
+typedef struct {
+    conic_core core;
+    conic_hal hal;
+    uint32_t now;
+    conic_sim_keymap km, km_saved;
+    bool km_dirty;
+    uint32_t layer_state;
+    conic_sim_slot slots[CONIC_SIM_SLOTS];
+    uint32_t storage_writes;
+    uint8_t tx[CONIC_SIM_TX_CAP];
+    uint32_t tx_len;
+    uint32_t tx_dropped;
+    conic_device_status dev;
+    bool bt_bonded[CONIC_BT_PROFILES];
+    uint32_t reboot_at;     /* 0 = 無し */
+    uint8_t reboot_target, reboot_mode;
+    uint32_t reboots;
+    uint8_t key_class[CONIC_KEY_COUNT];
+    conic_pointing_out last_out[CONIC_POINTER_DEVICES];
+    conic_tick_out last_tick;
+} conic_sim;
+
+/* 初め（保存は空・既定の値） */
+void conic_sim_init(conic_sim *s);
+/* 保存の中身から立ち上げ直す（再起動のまね・保存を入れた後） */
+void conic_sim_restart(conic_sim *s);
+
+void conic_sim_rx(conic_sim *s, const uint8_t *data, size_t len);
+/* 送り出したバイトを取り出す（取り出した分は消える）。返すのは長さ */
+size_t conic_sim_tx_take(conic_sim *s, uint8_t *out, size_t cap);
+/* 時刻を ms 進める（10ms ごとに conic_tick） */
+void conic_sim_advance(conic_sim *s, uint32_t ms);
+
+/* 偽の入力 */
+void conic_sim_ball(conic_sim *s, int16_t dx, int16_t dy);
+void conic_sim_pad(conic_sim *s, int16_t dx, int16_t dy);
+void conic_sim_key(conic_sim *s, uint8_t position, bool pressed);
+void conic_sim_stick(conic_sim *s, int16_t x, int16_t y);
+conic_encoder_out conic_sim_encoder(conic_sim *s, uint8_t encoder, int8_t steps);
+void conic_sim_layer(conic_sim *s, uint8_t layer, bool on);
+
+/* 保存の中身の書き出しと読み込み（"CNS1" + 件数 u16 + {key u32, len u16, data}） */
+size_t conic_sim_storage_export(const conic_sim *s, uint8_t *out, size_t cap);
+bool conic_sim_storage_import(conic_sim *s, const uint8_t *data, size_t len);
+
+/* 一番上の効いているレイヤーで、そのキーの割り当て（&trans は下へたどる） */
+conic_binding conic_sim_resolve(const conic_sim *s, uint8_t position);
+
+#endif

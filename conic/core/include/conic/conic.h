@@ -1,0 +1,331 @@
+/*
+ * conic core — 「設定をその場で変える」仕組みの芯。
+ *
+ * ZMK にも Zephyr にも頼らない C11。libc は stdint/stdbool/stddef/string だけ。malloc・stdio・libm・浮動小数点は使わない。
+ * キーボード本体に頼る事は conic_hal（関数ポインターの並び）として外に出す。芯は HAL を呼ぶだけ。
+ * HAL の関数は NULL でもよい。NULL の機能は「この版には無い機能」（status 7）を返す。
+ *
+ * 使い方（ZMK につなぐ人向け）:
+ *   static conic_core core;
+ *   conic_init(&core, &hal, &board_defaults);   既定の値を入れ、hal.storage_read があれば保存した値を読む
+ *   conic_rx(&core, bytes, len);                USB／GATT から来たバイト
+ *   conic_pointing_input(&core, dev, dx, dy, now, layer_state, &out);   入力機器の動き
+ *   conic_stick_input(...)・conic_encoder_input(...)・conic_on_key(...)
+ *   conic_tick(&core, now, &tick_out);          10ms ごと（conic_next_tick_ms が 0 なら止めてよい）
+ * 1つの conic_core は1つのスレッドから呼ぶ（中で鍵は掛けない）。
+ */
+#ifndef CONIC_CONIC_H
+#define CONIC_CONIC_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "conic_schema.h"
+#include "conic/frame.h"
+
+#define CONIC_FW_MAJOR 0
+#define CONIC_FW_MINOR 1
+#define CONIC_FW_PATCH 0
+
+/* ---------------------------------------------------------------- 型 */
+
+typedef struct {
+    uint16_t behavior; /* KM_BEHAVIORS の id。CONIC_BEHAVIOR_NONE = 空 */
+    uint32_t param1;
+    uint32_t param2;
+} conic_binding;
+
+typedef struct {
+    uint16_t id;
+    uint8_t param_count;
+    const char *name; /* 名前（UTF-8・NUL で終わる）。ファームウェアを更新しても変えない */
+} conic_behavior_info;
+
+typedef struct {
+    uint8_t id;
+    const char *name;
+    uint8_t name_len;
+} conic_layer_info;
+
+typedef struct {
+    bool usb_connected;
+    bool ble_connected;
+    bool left_connected;
+    uint8_t output;        /* CONIC_OUTPUT_* */
+    uint8_t bt_profile;
+    uint8_t battery_right; /* 0..100・255 = 分からない */
+    uint8_t battery_left;
+} conic_device_status;
+
+typedef struct {
+    bool connected;
+    bool bonded;
+    uint8_t addr[6];
+} conic_bt_info;
+
+/* 保存の鍵（storage_write の key） */
+#define CONIC_STORAGE_KEY_PARAM(id) (0x01000000u | (uint32_t)(id))
+#define CONIC_STORAGE_KEY_TABLE(table, index) (0x02000000u | ((uint32_t)(table) << 16) | (uint32_t)(index))
+#define CONIC_STORAGE_KEY_KIND(key) ((key) >> 24)
+
+/* ---------------------------------------------------------------- HAL（ZMK につなぐ人が実装する） */
+
+typedef struct conic_hal {
+    void *ctx;
+    uint32_t caps; /* 機能の印（CONIC_CAP_*）。HELLO で答える */
+
+    /* 送る・時刻 */
+    void (*tx)(void *ctx, const uint8_t *data, size_t len);            /* 枠のバイトを送り出す（必須） */
+    uint32_t (*now_ms)(void *ctx);                                       /* 起動からの ms（必須） */
+
+    /* 保存（パラメーターは番号ごと・表は1件ごとに呼ぶ） */
+    int (*storage_read)(void *ctx, uint32_t key, uint8_t *buf, size_t cap); /* 読んだ長さ・無ければ負 */
+    int (*storage_write)(void *ctx, uint32_t key, const uint8_t *data, size_t len); /* 0 = OK */
+    int (*storage_delete)(void *ctx, uint32_t key);                      /* 0 = OK（無くても 0） */
+
+    /* 割り当て（ZMK の keymap に頼る。保存・捨てるも keymap の側で行う） */
+    int (*behavior_count)(void *ctx);
+    int (*behavior_info)(void *ctx, uint16_t index, conic_behavior_info *out);
+    int (*km_get)(void *ctx, uint8_t layer, uint8_t position, conic_binding *out);
+    int (*km_set)(void *ctx, uint8_t layer, uint8_t position, const conic_binding *b);
+    int (*layer_count)(void *ctx);
+    int (*layer_info)(void *ctx, uint8_t index, conic_layer_info *out);
+    int (*layer_set_name)(void *ctx, uint8_t index, const char *name, size_t len);
+    int (*layer_move)(void *ctx, uint8_t from, uint8_t to);
+    int (*layer_add)(void *ctx);                    /* 新しいレイヤーの位置・負 = 失敗 */
+    int (*layer_remove)(void *ctx, uint8_t index);
+    int (*km_save)(void *ctx);
+    int (*km_discard)(void *ctx);
+    bool (*km_has_unsaved)(void *ctx);
+    int (*km_factory_reset)(void *ctx);
+
+    /* レイヤーの状態 */
+    uint32_t (*layer_state)(void *ctx);
+    void (*layer_activate)(void *ctx, uint8_t layer);
+    void (*layer_deactivate)(void *ctx, uint8_t layer);
+
+    /* 本体 */
+    void (*device_status)(void *ctx, conic_device_status *out);
+    int (*reboot)(void *ctx, uint8_t target, uint8_t mode); /* 返事を送り終えてから行うよう、少し遅らせて予約する */
+    int (*bt_select)(void *ctx, uint8_t profile);
+    int (*bt_clear)(void *ctx, uint8_t profile);            /* 0xFF = 全部 */
+    int (*bt_info)(void *ctx, uint8_t profile, conic_bt_info *out);
+    int (*output_select)(void *ctx, uint8_t output);
+
+    /* 変わった事の知らせ（ZMK の側で効かせる: CPI・スリープの時間・表の中身など） */
+    void (*param_changed)(void *ctx, uint16_t id, int32_t value);
+    void (*table_changed)(void *ctx, uint8_t table, uint16_t index);
+} conic_hal;
+
+/* HAL の関数が返す負の値は -CONIC_ST_*（例: -CONIC_ST_PERIPHERAL_UNREACHABLE）。それ以外の負は INTERNAL にする。 */
+
+/* 板（キーボード）ごとの既定の表の中身（コンボ・マクロなど behavior の番号が要る物） */
+typedef struct {
+    uint8_t table;
+    uint16_t index;
+    uint16_t len;
+    const uint8_t *data;
+} conic_table_init;
+
+typedef struct {
+    const conic_table_init *tables;
+    size_t table_count;
+} conic_board_defaults;
+
+/* ---------------------------------------------------------------- ポインティング */
+
+#define CONIC_DEV_TRACKBALL CONIC_POINTER_DEVICE_TRACKBALL
+#define CONIC_DEV_TRACKPAD CONIC_POINTER_DEVICE_TRACKPAD
+#define CONIC_DEV_STICK CONIC_POINTER_DEVICE_STICK
+#define CONIC_DIR_NONE 0xFF
+#define CONIC_OUT_MAX_KEYS 8
+
+/* 向き: 0 上・1 右上・2 右・3 右下・4 下・5 左下・6 左・7 左上 */
+typedef struct {
+    uint8_t dir;
+    bool pressed;
+} conic_dir_key;
+
+typedef struct {
+    uint8_t mode;     /* CONIC_POINTER_MODE_*（このとき決まった使い道） */
+    int16_t dx, dy;   /* カーソルの移動 */
+    int16_t wheel;    /* 縦スクロール（ZMK の REL_WHEEL と同じ向き） */
+    int16_t hwheel;   /* 横スクロール */
+    uint8_t key_count;
+    conic_dir_key keys[CONIC_OUT_MAX_KEYS]; /* 向きのキーの押し離し（順に送る） */
+} conic_pointing_out;
+
+typedef struct {
+    conic_pointing_out dev[CONIC_POINTER_DEVICES];
+} conic_tick_out;
+
+typedef struct {
+    int8_t direction; /* +1 右回し・-1 左回し・0 何も出さない */
+    uint8_t count;    /* 何回出すか */
+} conic_encoder_out;
+
+/* ---------------------------------------------------------------- 中の状態（直接さわらない） */
+
+typedef struct {
+    int64_t smooth_x, smooth_y;     /* なめらかさの持ち越し（Q8） */
+    int64_t cur_x, cur_y;           /* カーソルの余り（Q8） */
+    int64_t scr_x, scr_y;           /* スクロールの余り（Q8） */
+    int64_t key_x, key_y;           /* キー入力の溜まり（Q8） */
+    int64_t two_v, two_h;           /* 2本指スクロールの余り（Q8） */
+    uint32_t last_t;
+    bool has_last;
+    /* 慣性 */
+    int64_t vel_x, vel_y;           /* スクロールの速さ（Q8 カウント/秒） */
+    bool inertia_active;
+    uint32_t inertia_t;
+    int64_t inertia_x, inertia_y;   /* 慣性の余り（Q8） */
+    /* スティックのキー入力 */
+    uint8_t stick_dir;
+    uint8_t mode;                   /* 最後に決まった使い道 */
+    int32_t lspeed;                 /* 最後のレイヤーの速さ‰ */
+    uint32_t speed;                 /* 最後の速さ（カウント/秒） */
+} conic_ptr_state;
+
+typedef struct {
+    bool active;
+    uint8_t layer;
+    uint32_t last_motion_t;
+    uint32_t acc;
+    uint32_t acc_t;
+} conic_automouse_state;
+
+typedef struct {
+    int32_t acc;
+    int8_t last_dir;
+    uint32_t last_t;
+    bool has_last;
+    uint8_t streak;
+} conic_encoder_state;
+
+typedef struct {
+    int32_t raw_x, raw_y, cur_x, cur_y, wheel, hwheel;
+    uint8_t samples;
+    uint8_t mode;
+    uint32_t speed;
+    uint32_t last_emit;
+    bool emitted_once;
+} conic_telem_agg;
+
+typedef void (*conic_param_listener)(void *ctx, uint16_t id, int32_t value);
+
+#define CONIC_MAX_LISTENERS 4
+
+typedef struct conic_core {
+    const conic_hal *hal;
+    conic_frame_reader reader;
+    uint8_t tx_raw[CONIC_PACKET_MAX];
+    uint8_t tx_frame[CONIC_FRAME_MAX];
+    uint8_t resp[CONIC_MAX_PAYLOAD];
+
+    /* パラメーター */
+    int32_t param_cur[CONIC_PARAM_COUNT];
+    int32_t param_saved[CONIC_PARAM_COUNT];
+    struct { conic_param_listener fn; void *ctx; } listeners[CONIC_MAX_LISTENERS];
+
+    /* 表 */
+    uint8_t table_data[CONIC_TABLE_DATA_BYTES];
+    uint16_t table_len[CONIC_TABLE_ENTRY_TOTAL];
+    uint8_t table_dirty[(CONIC_TABLE_ENTRY_TOTAL + 7) / 8];
+    const conic_board_defaults *board;
+
+    /* ポインティング */
+    conic_ptr_state ptr[CONIC_POINTER_DEVICES];
+    conic_automouse_state am[2]; /* トラックボール・トラックパッド */
+    bool mod_aim, mod_boost;
+    uint8_t mouse_held; /* 押しているクリックのキーの数 */
+    uint32_t last_key_t;
+    bool has_key;
+    conic_encoder_state enc[CONIC_ENCODERS];
+    int16_t stick_norm_x, stick_norm_y;
+
+    /* 知らせ */
+    uint32_t telem_mask;
+    uint16_t telem_interval;
+    conic_telem_agg telem_in[CONIC_POINTER_DEVICES];
+    struct { int16_t raw_x, raw_y, nx, ny; bool pending; uint32_t last_emit; bool emitted_once; uint32_t t; } telem_stick;
+    uint8_t last_status[16];
+    bool status_valid;
+    uint32_t now;
+} conic_core;
+
+/* ---------------------------------------------------------------- 始める・通信 */
+
+void conic_init(conic_core *c, const conic_hal *hal, const conic_board_defaults *board);
+/* hal.storage_read で保存した値を読み直す（conic_init の中でも呼ぶ） */
+void conic_load(conic_core *c);
+/* Zephyr の settings のように「読めた物を渡してくる」形の保存のため: 1件ずつ入れる */
+bool conic_storage_put(conic_core *c, uint32_t key, const uint8_t *data, size_t len);
+
+void conic_rx(conic_core *c, const uint8_t *data, size_t len);
+/* 1つの packet を処理する（テストと、枠を自分で外す通信路のため） */
+void conic_handle_packet(conic_core *c, const conic_packet *p);
+
+/* ---------------------------------------------------------------- パラメーター */
+
+int conic_param_index(uint16_t id);                         /* 無ければ -1 */
+int32_t conic_param(const conic_core *c, uint16_t id);       /* 無ければ 0 */
+int conic_param_set(conic_core *c, uint16_t id, int32_t value); /* CONIC_ST_* */
+bool conic_param_check(uint16_t id, int32_t value);
+bool conic_subscribe(conic_core *c, conic_param_listener fn, void *ctx);
+bool conic_has_unsaved(const conic_core *c);
+uint16_t conic_unsaved_count(const conic_core *c);
+int conic_save(conic_core *c, uint16_t *written);
+int conic_discard(conic_core *c, uint16_t *restored);
+int conic_factory_reset(conic_core *c, uint32_t scope);
+
+/* ---------------------------------------------------------------- 表 */
+
+const conic_table_desc *conic_table_find(uint8_t table);
+/* 1件を読む。長さを返す（負 = -CONIC_ST_*）。data は芯の中を指す */
+int conic_table_get(const conic_core *c, uint8_t table, uint16_t index, const uint8_t **data);
+int conic_table_set(conic_core *c, uint8_t table, uint16_t index, const uint8_t *data, size_t len); /* CONIC_ST_* */
+int conic_table_validate(const conic_core *c, uint8_t table, uint16_t index, const uint8_t *data, size_t len);
+int conic_table_clear(conic_core *c, uint8_t table, uint16_t index); /* 0xFFFF = 全部 */
+conic_binding conic_read_binding(const uint8_t *p);
+void conic_write_binding(uint8_t *p, const conic_binding *b);
+/* スティックのキー入力の割り当て（表8）。空なら false */
+bool conic_stick_key_binding(const conic_core *c, uint8_t layer, uint8_t dir, conic_binding *out);
+/* エンコーダーの割り当て（表9）。空のレイヤーは下へたどる。見つからなければ false */
+bool conic_encoder_binding(const conic_core *c, uint8_t encoder, uint32_t layer_state, int8_t direction, conic_binding *out);
+
+/* ---------------------------------------------------------------- 入力 */
+
+/* 入力機器の相対の動き（トラックボール・トラックパッド） */
+void conic_pointing_input(conic_core *c, uint8_t dev, int16_t dx, int16_t dy, uint32_t t_ms,
+                          uint32_t layer_state, conic_pointing_out *out);
+/* トラックパッドのドライバーが出すスクロール（2本指）。倍率と向きだけ掛ける */
+void conic_pointing_scroll_input(conic_core *c, uint8_t dev, int16_t wheel, int16_t hwheel, uint32_t t_ms,
+                                 conic_pointing_out *out);
+/* AIM（遅くする）と速くするキーの状態 */
+void conic_pointing_set_modifiers(conic_core *c, bool aim, bool boost);
+/* スティックの生の値（左手のドライバーが送る「真ん中からのずれ」mV。ドライバーで反転・遊び・割り算はしない） */
+void conic_stick_input(conic_core *c, int16_t raw_x, int16_t raw_y, uint32_t t_ms, uint32_t layer_state,
+                       conic_pointing_out *out);
+/* 正規化だけ（-1000..1000・生の軸のまま。反転・入れ替え・回転は後で掛ける）。テストと画面のため */
+void conic_stick_normalize(const conic_core *c, int32_t raw_x, int32_t raw_y, int32_t *nx, int32_t *ny);
+/* エンコーダー（ドライバーの1トリガー = ±1） */
+conic_encoder_out conic_encoder_input(conic_core *c, uint8_t encoder, int8_t steps, uint32_t t_ms);
+/* キーの押し離し（オートマウスレイヤー・打っている間は止める・EV_KEY） */
+void conic_on_key(conic_core *c, uint8_t position, bool pressed, uint8_t key_class, uint32_t t_ms);
+/* レイヤーの状態が変わった（EV_STATUS・オートマウスレイヤーの後始末） */
+void conic_on_layer_state(conic_core *c, uint32_t layer_state);
+/* 時刻を進める: 慣性スクロール・なめらかさの残り・オートマウスレイヤーの戻り・知らせの間引き */
+void conic_tick(conic_core *c, uint32_t t_ms, conic_tick_out *out);
+/* 次に conic_tick を呼んでほしい時刻までの ms（0 = 急がない） */
+uint32_t conic_next_tick_ms(const conic_core *c);
+bool conic_automouse_active(const conic_core *c, uint8_t dev);
+
+/* ---------------------------------------------------------------- 知らせ */
+
+void conic_log(conic_core *c, uint8_t level, const char *text);
+void conic_send_event(conic_core *c, uint8_t op, const uint8_t *payload, size_t len);
+/* 状態が変わったかを見て、変わっていれば EV_STATUS を送る */
+void conic_status_poll(conic_core *c);
+
+#endif /* CONIC_CONIC_H */

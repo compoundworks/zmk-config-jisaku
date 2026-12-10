@@ -1,0 +1,434 @@
+/* 全部の命令の正常と異常 */
+#include "test.h"
+
+TEST(hello_answers_versions) {
+    conic_sim *s = t_sim();
+    t_resp r;
+    CHECK_EQ(t_request(s, CONIC_OP_HELLO, NULL, 0, &r), CONIC_ST_OK);
+    CHECK_EQ(r.len, 22);
+    CHECK_EQ(conic_get_u16(r.data), CONIC_PROTOCOL_VERSION);
+    CHECK_EQ(conic_get_u32(r.data + 2), CONIC_SCHEMA_HASH);
+    uint32_t caps = conic_get_u32(r.data + 9);
+    CHECK(caps & CONIC_CAP_KEYMAP);
+    CHECK(caps & CONIC_CAP_LAYER_EDIT);
+    CHECK(caps & CONIC_CAP_SIMULATOR);
+    CHECK(caps & CONIC_CAP_BLUETOOTH);
+    CHECK_EQ(conic_get_u16(r.data + 13), CONIC_PARAM_COUNT);
+    CHECK_EQ(r.data[15], CONIC_TABLE_COUNT);
+    CHECK_EQ(r.data[16], 62);
+    CHECK_EQ(r.data[17], 12);
+    CHECK_EQ(conic_get_u16(r.data + 18), CONIC_SIM_BEHAVIOR_COUNT);
+    CHECK_EQ(conic_get_u16(r.data + 20), 256);
+}
+
+TEST(status_reports_fake_keyboard) {
+    conic_sim *s = t_sim();
+    t_resp r;
+    CHECK_EQ(t_request(s, CONIC_OP_STATUS_GET, NULL, 0, &r), CONIC_ST_OK);
+    CHECK_EQ(r.len, 16);
+    CHECK_EQ(r.data[0] & 1, 0);        /* 保存していない変更なし */
+    CHECK(r.data[0] & 2);              /* USB */
+    CHECK(r.data[0] & 8);              /* 左手 */
+    CHECK(r.data[0] & 16);             /* 練習の相手 */
+    CHECK_EQ(r.data[1], 0);
+    CHECK_EQ(conic_get_u32(r.data + 2), 1);
+    CHECK_EQ(r.data[8], 80);
+    CHECK_EQ(r.data[9], 65);
+    conic_sim_layer(s, 6, true);
+    t_request(s, CONIC_OP_STATUS_GET, NULL, 0, &r);
+    CHECK_EQ(r.data[1], 6);
+    CHECK_EQ(conic_get_u32(r.data + 2), 0x41);
+}
+
+TEST(unknown_op_and_wrong_kind) {
+    conic_sim *s = t_sim();
+    t_resp r;
+    CHECK_EQ(t_request(s, 0xEE, NULL, 0, &r), CONIC_ST_UNKNOWN_OP);
+    /* 返事（kind 2）として送られた物には答えない */
+    uint8_t frame[64];
+    size_t n = conic_packet_build(CONIC_KIND_RESPONSE, 3, CONIC_OP_HELLO, 0, NULL, 0, frame, sizeof(frame));
+    conic_sim_rx(s, frame, n);
+    CHECK_EQ(s->tx_len, 0);
+}
+
+TEST(every_op_rejects_garbage_payload) {
+    static const uint8_t ops[] = {
+        CONIC_OP_PARAM_DESC, CONIC_OP_PARAM_GET, CONIC_OP_PARAM_GET_RANGE, CONIC_OP_PARAM_SET, CONIC_OP_PARAM_RESET,
+        CONIC_OP_SAVE, CONIC_OP_DISCARD, CONIC_OP_FACTORY_RESET, CONIC_OP_KM_BEHAVIORS, CONIC_OP_KM_GET, CONIC_OP_KM_SET,
+        CONIC_OP_KM_LAYER_INFO, CONIC_OP_KM_LAYER_SET_NAME, CONIC_OP_KM_LAYER_MOVE, CONIC_OP_KM_LAYER_ADD,
+        CONIC_OP_KM_LAYER_REMOVE, CONIC_OP_TABLE_INFO, CONIC_OP_TABLE_GET, CONIC_OP_TABLE_SET, CONIC_OP_TABLE_CLEAR,
+        CONIC_OP_TELEMETRY_SET, CONIC_OP_REBOOT, CONIC_OP_BT_SELECT, CONIC_OP_BT_CLEAR, CONIC_OP_BT_INFO,
+        CONIC_OP_OUTPUT_SELECT};
+    conic_sim *s = t_sim();
+    uint8_t junk[251];
+    memset(junk, 0xFF, sizeof(junk));
+    for (size_t i = 0; i < sizeof(ops); i++) {
+        t_resp r;
+        int st = t_request(s, ops[i], junk, sizeof(junk), &r);
+        CHECK(st > 0);
+        if (st <= 0) fprintf(stderr, "    op 0x%02X\n", ops[i]);
+    }
+    /* その後も普通に動く */
+    CHECK_EQ(t_request(s, CONIC_OP_HELLO, NULL, 0, NULL), CONIC_ST_OK);
+    CHECK_EQ(s->km.count, 8);
+}
+
+TEST(param_desc_pages_through_all) {
+    conic_sim *s = t_sim();
+    uint16_t start = 0, seen = 0, last_id = 0;
+    for (int guard = 0; guard < 20 && start < CONIC_PARAM_COUNT; guard++) {
+        uint8_t b[2];
+        t_resp r;
+        t_put16(b, start);
+        CHECK_EQ(t_request(s, CONIC_OP_PARAM_DESC, b, 2, &r), CONIC_ST_OK);
+        CHECK_EQ(conic_get_u16(r.data), CONIC_PARAM_COUNT);
+        uint8_t n = r.data[2];
+        CHECK(n > 0);
+        CHECK_EQ(r.len, 3u + 16u * n);
+        for (int i = 0; i < n; i++) {
+            const uint8_t *d = r.data + 3 + 16 * i;
+            uint16_t id = conic_get_u16(d);
+            CHECK(id > last_id || seen == 0);
+            last_id = id;
+            int32_t mn = (int32_t)conic_get_u32(d + 4), mx = (int32_t)conic_get_u32(d + 8), def = (int32_t)conic_get_u32(d + 12);
+            CHECK(mn <= def && def <= mx);
+        }
+        seen += n;
+        start += n;
+    }
+    CHECK_EQ(seen, CONIC_PARAM_COUNT);
+    uint8_t b[2];
+    t_put16(b, CONIC_PARAM_COUNT + 1);
+    CHECK_EQ(t_request(s, CONIC_OP_PARAM_DESC, b, 2, NULL), CONIC_ST_OUT_OF_RANGE);
+}
+
+TEST(param_get_known_and_unknown) {
+    conic_sim *s = t_sim();
+    uint8_t b[1 + 2 * 3];
+    b[0] = 3;
+    t_put16(b + 1, CONIC_PID_TRACKBALL_CPI);
+    t_put16(b + 3, 0x7777);
+    t_put16(b + 5, CONIC_PID_TRACKBALL_AM_TIMEOUT_MS);
+    t_resp r;
+    CHECK_EQ(t_request(s, CONIC_OP_PARAM_GET, b, sizeof(b), &r), CONIC_ST_OK);
+    CHECK_EQ(r.data[0], 3);
+    CHECK_EQ(conic_get_u32(r.data + 1 + 3), 800);
+    CHECK_EQ(r.data[1 + 7 + 2], CONIC_ST_NOT_FOUND);
+    CHECK_EQ(conic_get_u32(r.data + 1 + 14 + 3), 700);
+    uint8_t many[1 + 2 * 40] = {40};
+    CHECK_EQ(t_request(s, CONIC_OP_PARAM_GET, many, sizeof(many), NULL), CONIC_ST_BAD_ARGS);
+    CHECK_EQ(t_request(s, CONIC_OP_PARAM_GET, b, 4, NULL), CONIC_ST_BAD_ARGS);
+}
+
+TEST(param_get_range_pages) {
+    conic_sim *s = t_sim();
+    uint16_t first = 0, total = 0;
+    for (int guard = 0; guard < 10; guard++) {
+        uint8_t b[4];
+        t_resp r;
+        t_put16(b, first);
+        t_put16(b + 2, 0xFFFF);
+        CHECK_EQ(t_request(s, CONIC_OP_PARAM_GET_RANGE, b, 4, &r), CONIC_ST_OK);
+        uint16_t next = conic_get_u16(r.data);
+        total += r.data[2];
+        if (next == 0xFFFF) break;
+        first = next;
+    }
+    CHECK_EQ(total, CONIC_PARAM_COUNT);
+    /* まとまり1つだけ */
+    uint8_t b[4];
+    t_resp r;
+    t_put16(b, 0x1200);
+    t_put16(b + 2, 0x12FF);
+    t_request(s, CONIC_OP_PARAM_GET_RANGE, b, 4, &r);
+    CHECK_EQ(conic_get_u16(r.data), 0xFFFF);
+    CHECK_EQ(r.data[2], 27 + 12);
+    t_put16(b, 5);
+    t_put16(b + 2, 1);
+    CHECK_EQ(t_request(s, CONIC_OP_PARAM_GET_RANGE, b, 4, NULL), CONIC_ST_BAD_ARGS);
+}
+
+TEST(param_set_range_step_unknown) {
+    conic_sim *s = t_sim();
+    CHECK_EQ(t_param_set(s, CONIC_PID_TRACKBALL_CPI, 1600), CONIC_ST_OK);
+    CHECK_EQ(t_param_get(s, CONIC_PID_TRACKBALL_CPI), 1600);
+    CHECK_EQ(t_param_set(s, CONIC_PID_TRACKBALL_CPI, 1700), CONIC_ST_OUT_OF_RANGE); /* 200 刻み */
+    CHECK_EQ(t_param_set(s, CONIC_PID_TRACKBALL_CPI, 3400), CONIC_ST_OUT_OF_RANGE);
+    CHECK_EQ(t_param_set(s, CONIC_PID_TRACKBALL_CPI, 0), CONIC_ST_OUT_OF_RANGE);
+    CHECK_EQ(t_param_get(s, CONIC_PID_TRACKBALL_CPI), 1600);
+    CHECK_EQ(t_param_set(s, 0x7777, 1), CONIC_ST_NOT_FOUND);
+    CHECK_EQ(t_param_set(s, CONIC_PID_STICK_KEY_DIRECTIONS, 6), CONIC_ST_OUT_OF_RANGE);
+    CHECK_EQ(t_param_set(s, CONIC_PID_STICK_KEY_DIRECTIONS, 8), CONIC_ST_OK);
+    CHECK_EQ(t_param_set(s, CONIC_PID_TRACKBALL_ROTATION_DEG, -180), CONIC_ST_OK);
+    /* 2件のうち1件が範囲の外: 全体の status は最初の失敗・良い方は入る */
+    uint8_t b[13];
+    t_resp r;
+    b[0] = 2;
+    t_put16(b + 1, CONIC_PID_TRACKBALL_SCROLL_COUNTS);
+    t_put32(b + 3, 4);
+    t_put16(b + 7, CONIC_PID_TRACKBALL_SMOOTHING);
+    t_put32(b + 9, 9);
+    CHECK_EQ(t_request(s, CONIC_OP_PARAM_SET, b, sizeof(b), &r), CONIC_ST_OUT_OF_RANGE);
+    CHECK_EQ(r.data[0], 2);
+    CHECK_EQ(r.data[1 + 2], CONIC_ST_OK);
+    CHECK_EQ(r.data[8 + 2], CONIC_ST_OUT_OF_RANGE);
+    CHECK_EQ(t_param_get(s, CONIC_PID_TRACKBALL_SCROLL_COUNTS), 4);
+    CHECK_EQ(t_request(s, CONIC_OP_PARAM_SET, b, 12, NULL), CONIC_ST_BAD_ARGS);
+}
+
+TEST(param_reset_some_and_all) {
+    conic_sim *s = t_sim();
+    t_param_set(s, CONIC_PID_TRACKBALL_CPI, 1200);
+    t_param_set(s, CONIC_PID_STICK_CURVE, 2000);
+    uint8_t b[3] = {1};
+    t_resp r;
+    t_put16(b + 1, CONIC_PID_TRACKBALL_CPI);
+    CHECK_EQ(t_request(s, CONIC_OP_PARAM_RESET, b, 3, &r), CONIC_ST_OK);
+    CHECK_EQ(conic_get_u16(r.data), 1);
+    CHECK_EQ(t_param_get(s, CONIC_PID_TRACKBALL_CPI), 800);
+    CHECK_EQ(t_param_get(s, CONIC_PID_STICK_CURVE), 2000);
+    uint8_t all[1] = {0};
+    CHECK_EQ(t_request(s, CONIC_OP_PARAM_RESET, all, 1, &r), CONIC_ST_OK);
+    CHECK_EQ(conic_get_u16(r.data), 1);
+    CHECK_EQ(t_param_get(s, CONIC_PID_STICK_CURVE), 1000);
+    t_put16(b + 1, 0x7777);
+    CHECK_EQ(t_request(s, CONIC_OP_PARAM_RESET, b, 3, NULL), CONIC_ST_NOT_FOUND);
+}
+
+TEST(km_behaviors_pages_with_names) {
+    conic_sim *s = t_sim();
+    uint16_t start = 0, seen = 0;
+    bool saw_kp = false, saw_macro = false;
+    for (int guard = 0; guard < 10 && start < CONIC_SIM_BEHAVIOR_COUNT; guard++) {
+        uint8_t b[2];
+        t_resp r;
+        t_put16(b, start);
+        CHECK_EQ(t_request(s, CONIC_OP_KM_BEHAVIORS, b, 2, &r), CONIC_ST_OK);
+        CHECK_EQ(conic_get_u16(r.data), CONIC_SIM_BEHAVIOR_COUNT);
+        size_t pos = 3;
+        for (int i = 0; i < r.data[2]; i++) {
+            uint8_t len = r.data[pos + 3];
+            if (len == 2 && !memcmp(r.data + pos + 4, "kp", 2)) saw_kp = true;
+            if (len == 11 && !memcmp(r.data + pos + 4, "conic_macro", 11)) saw_macro = true;
+            pos += 4u + len;
+        }
+        CHECK_EQ(pos, r.len);
+        seen += r.data[2];
+        start += r.data[2];
+    }
+    CHECK_EQ(seen, CONIC_SIM_BEHAVIOR_COUNT);
+    CHECK(saw_kp && saw_macro);
+}
+
+TEST(km_get_matches_keymap_and_set_works) {
+    conic_sim *s = t_sim();
+    uint8_t b[3] = {0, 0, 24};
+    t_resp r;
+    CHECK_EQ(t_request(s, CONIC_OP_KM_GET, b, 3, &r), CONIC_ST_OK);
+    CHECK_EQ(r.data[2], 24);
+    conic_binding q = conic_read_binding(r.data + 3);
+    CHECK_EQ(q.behavior, CONIC_SIM_BEH_KP);
+    CHECK_EQ(q.param1, 0x70014); /* Q */
+    conic_binding lt = conic_read_binding(r.data + 3 + 10);
+    CHECK_EQ(lt.behavior, CONIC_SIM_BEH_LT);
+    CHECK_EQ(lt.param1, 1);
+    /* 最後まで: 50 から 24 個頼むと 12 個 */
+    b[1] = 50;
+    t_request(s, CONIC_OP_KM_GET, b, 3, &r);
+    CHECK_EQ(r.data[2], 12);
+    /* 書く */
+    uint8_t w[3 + 10];
+    w[0] = 2;
+    w[1] = 5;
+    w[2] = 1;
+    conic_binding nb = {CONIC_SIM_BEH_KP, 0x7001D, 0};
+    conic_write_binding(w + 3, &nb);
+    CHECK_EQ(t_request(s, CONIC_OP_KM_SET, w, sizeof(w), NULL), CONIC_ST_OK);
+    CHECK_EQ(s->km.km[2][5].param1, 0x7001D);
+    CHECK(s->km_dirty);
+    /* 異常 */
+    b[0] = 9; /* 9 枚目は無い */
+    b[1] = 0;
+    CHECK_EQ(t_request(s, CONIC_OP_KM_GET, b, 3, NULL), CONIC_ST_OUT_OF_RANGE);
+    b[0] = 0;
+    b[2] = 25;
+    CHECK_EQ(t_request(s, CONIC_OP_KM_GET, b, 3, NULL), CONIC_ST_BAD_ARGS);
+    nb.behavior = 200;
+    conic_write_binding(w + 3, &nb);
+    CHECK_EQ(t_request(s, CONIC_OP_KM_SET, w, sizeof(w), NULL), CONIC_ST_OUT_OF_RANGE);
+    w[1] = 61;
+    w[2] = 2;
+    CHECK_EQ(t_request(s, CONIC_OP_KM_SET, w, sizeof(w), NULL), CONIC_ST_BAD_ARGS);
+}
+
+TEST(layers_info_name_move_add_remove) {
+    conic_sim *s = t_sim();
+    uint8_t b[64];
+    t_resp r;
+    b[0] = 7;
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_INFO, b, 1, &r), CONIC_ST_OK);
+    CHECK_EQ(r.data[0], 8);
+    CHECK_EQ(r.data[1], 12);
+    CHECK_EQ(r.data[3], 7);
+    CHECK(r.data[4] > 0); /* 「マウス」 */
+    CHECK(!memcmp(r.data + 5, "\xe3\x83\x9e\xe3\x82\xa6\xe3\x82\xb9", 9));
+    b[0] = 8;
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_INFO, b, 1, NULL), CONIC_ST_OUT_OF_RANGE);
+    /* 名前 */
+    b[0] = 3;
+    b[1] = 4;
+    memcpy(b + 2, "test", 4);
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_SET_NAME, b, 6, NULL), CONIC_ST_OK);
+    CHECK(!memcmp(s->km.names[3], "test", 5));
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_SET_NAME, b, 5, NULL), CONIC_ST_BAD_ARGS);
+    b[1] = 60;
+    memset(b + 2, 'a', 60);
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_SET_NAME, b, 62, NULL), CONIC_ST_NO_SPACE);
+    /* 足す（4枚まで） */
+    for (int i = 0; i < 4; i++) {
+        CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_ADD, NULL, 0, &r), CONIC_ST_OK);
+        CHECK_EQ(r.data[0], 8 + i);
+    }
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_ADD, NULL, 0, NULL), CONIC_ST_NO_SPACE);
+    CHECK_EQ(s->km.km[11][0].behavior, CONIC_SIM_BEH_TRANS);
+    /* 並びを変える: 1 → 3 */
+    conic_binding l1 = s->km.km[1][1];
+    b[0] = 1;
+    b[1] = 3;
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_MOVE, b, 2, NULL), CONIC_ST_OK);
+    CHECK_EQ(s->km.km[3][1].param1, l1.param1);
+    CHECK_EQ(s->km.ids[3], 1);
+    b[1] = 20;
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_MOVE, b, 2, NULL), CONIC_ST_OUT_OF_RANGE);
+    /* 消す */
+    b[0] = 11;
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_REMOVE, b, 1, NULL), CONIC_ST_OK);
+    CHECK_EQ(s->km.count, 11);
+    b[0] = 11;
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_REMOVE, b, 1, NULL), CONIC_ST_OUT_OF_RANGE);
+}
+
+TEST(table_info_lists_all_tables) {
+    conic_sim *s = t_sim();
+    t_resp r;
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_INFO, NULL, 0, &r), CONIC_ST_OK);
+    CHECK_EQ(r.data[0], 9);
+    CHECK_EQ(r.len, 1 + 7 * 9);
+    CHECK_EQ(r.data[1], CONIC_TABLE_COMBO);
+    CHECK_EQ(conic_get_u16(r.data + 2), 32);
+    /* 2 番目（マクロ）は長さが変わる */
+    CHECK_EQ(conic_get_u16(r.data + 8 + 3), CONIC_TABLE_MACRO_ENTRY_MIN);
+    CHECK_EQ(conic_get_u16(r.data + 8 + 5), CONIC_TABLE_MACRO_ENTRY_MAX);
+    CHECK(CONIC_TABLE_MACRO_ENTRY_MAX + 3 <= CONIC_MAX_PAYLOAD);
+}
+
+TEST(table_get_set_clear) {
+    conic_sim *s = t_sim();
+    uint8_t b[3 + CONIC_TABLE_COMBO_ENTRY_MAX];
+    t_resp r;
+    b[0] = CONIC_TABLE_COMBO;
+    t_put16(b + 1, 0);
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_GET, b, 3, &r), CONIC_ST_OK);
+    CHECK_EQ(r.len, 3 + CONIC_TABLE_COMBO_ENTRY_MAX);
+    const uint8_t *e = r.data + 3;
+    CHECK_EQ(e[CONIC_T_COMBO_FLAGS_OFF], 1);
+    CHECK_EQ(e[CONIC_T_COMBO_KEY_COUNT_OFF], 2);
+    CHECK_EQ(e[CONIC_T_COMBO_KEYS_OFF], 20);
+    CHECK_EQ(e[CONIC_T_COMBO_KEYS_OFF + 1], 21);
+    CHECK_EQ(conic_read_binding(e + CONIC_T_COMBO_BINDING_OFF).param1, 0x70029); /* ESC */
+    CHECK_EQ(conic_get_u16(e + CONIC_T_COMBO_TIMEOUT_MS_OFF), 50);
+    /* 書いて読み戻す */
+    memcpy(b + 3, e, CONIC_TABLE_COMBO_ENTRY_MAX);
+    t_put16(b + 1, 10);
+    b[3 + CONIC_T_COMBO_KEYS_OFF] = 30;
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_SET, b, sizeof(b), NULL), CONIC_ST_OK);
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_GET, b, 3, &r), CONIC_ST_OK);
+    CHECK_EQ(r.data[3 + CONIC_T_COMBO_KEYS_OFF], 30);
+    CHECK(conic_has_unsaved(&s->core));
+    /* 空にする */
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_CLEAR, b, 3, NULL), CONIC_ST_OK);
+    t_request(s, CONIC_OP_TABLE_GET, b, 3, &r);
+    CHECK_EQ(r.data[3 + CONIC_T_COMBO_FLAGS_OFF], 0);
+    CHECK_EQ(r.data[3 + CONIC_T_COMBO_KEYS_OFF], 0xFF);
+    CHECK_EQ(conic_read_binding(r.data + 3 + CONIC_T_COMBO_BINDING_OFF).behavior, CONIC_BEHAVIOR_NONE);
+    t_put16(b + 1, 0xFFFF);
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_CLEAR, b, 3, NULL), CONIC_ST_OK);
+    t_put16(b + 1, 0);
+    t_request(s, CONIC_OP_TABLE_GET, b, 3, &r);
+    CHECK_EQ(r.data[3 + CONIC_T_COMBO_FLAGS_OFF], 0);
+    /* 異常 */
+    b[0] = 99;
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_GET, b, 3, NULL), CONIC_ST_NOT_FOUND);
+    b[0] = CONIC_TABLE_COMBO;
+    t_put16(b + 1, 32);
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_GET, b, 3, NULL), CONIC_ST_OUT_OF_RANGE);
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_CLEAR, b, 3, NULL), CONIC_ST_OUT_OF_RANGE);
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_GET, b, 2, NULL), CONIC_ST_BAD_ARGS);
+}
+
+TEST(telemetry_set_validates) {
+    conic_sim *s = t_sim();
+    uint8_t b[6];
+    t_resp r;
+    t_put32(b, CONIC_TELEM_KEY | CONIC_TELEM_INPUT);
+    t_put16(b + 4, 5);
+    CHECK_EQ(t_request(s, CONIC_OP_TELEMETRY_SET, b, 6, &r), CONIC_ST_OK);
+    CHECK_EQ(conic_get_u32(r.data), CONIC_TELEM_KEY | CONIC_TELEM_INPUT);
+    CHECK_EQ(conic_get_u16(r.data + 4), 16);
+    t_put32(b, 0x100);
+    CHECK_EQ(t_request(s, CONIC_OP_TELEMETRY_SET, b, 6, NULL), CONIC_ST_OUT_OF_RANGE);
+    CHECK_EQ(t_request(s, CONIC_OP_TELEMETRY_SET, b, 4, NULL), CONIC_ST_BAD_ARGS);
+}
+
+TEST(reboot_drops_unsaved_keeps_saved) {
+    conic_sim *s = t_sim();
+    t_param_set(s, CONIC_PID_TRACKBALL_CPI, 1000);
+    CHECK_EQ(t_request(s, CONIC_OP_SAVE, NULL, 0, NULL), CONIC_ST_OK);
+    t_param_set(s, CONIC_PID_TRACKBALL_CPI, 2000);
+    uint8_t b[2] = {CONIC_REBOOT_TARGET_RIGHT, CONIC_REBOOT_MODE_NORMAL};
+    CHECK_EQ(t_request(s, CONIC_OP_REBOOT, b, 2, NULL), CONIC_ST_OK);
+    conic_sim_advance(s, 200);
+    CHECK_EQ(s->reboots, 1);
+    CHECK_EQ(t_param_get(s, CONIC_PID_TRACKBALL_CPI), 1000);
+    b[0] = 3;
+    CHECK_EQ(t_request(s, CONIC_OP_REBOOT, b, 2, NULL), CONIC_ST_OUT_OF_RANGE);
+}
+
+TEST(bluetooth_and_output) {
+    conic_sim *s = t_sim();
+    uint8_t b[1] = {2};
+    t_resp r;
+    CHECK_EQ(t_request(s, CONIC_OP_BT_SELECT, b, 1, NULL), CONIC_ST_OK);
+    CHECK_EQ(s->dev.bt_profile, 2);
+    CHECK_EQ(t_request(s, CONIC_OP_BT_INFO, NULL, 0, &r), CONIC_ST_OK);
+    CHECK_EQ(r.data[0], 2);
+    CHECK_EQ(r.data[1], 5);
+    CHECK_EQ(r.data[2 + 1], 1); /* 0 番は覚えている */
+    b[0] = 5;
+    CHECK_EQ(t_request(s, CONIC_OP_BT_SELECT, b, 1, NULL), CONIC_ST_OUT_OF_RANGE);
+    b[0] = 0xFF;
+    CHECK_EQ(t_request(s, CONIC_OP_BT_CLEAR, b, 1, NULL), CONIC_ST_OK);
+    t_request(s, CONIC_OP_BT_INFO, NULL, 0, &r);
+    CHECK_EQ(r.data[2 + 1], 0);
+    b[0] = CONIC_OUTPUT_BLE;
+    CHECK_EQ(t_request(s, CONIC_OP_OUTPUT_SELECT, b, 1, NULL), CONIC_ST_OK);
+    CHECK_EQ(s->dev.output, CONIC_OUTPUT_BLE);
+    b[0] = 2;
+    CHECK_EQ(t_request(s, CONIC_OP_OUTPUT_SELECT, b, 1, NULL), CONIC_ST_OUT_OF_RANGE);
+}
+
+TEST(missing_hal_functions_say_unsupported) {
+    conic_sim *s = t_sim();
+    s->hal.km_get = NULL;
+    s->hal.bt_info = NULL;
+    s->hal.reboot = NULL;
+    s->hal.layer_add = NULL;
+    uint8_t b[3] = {0, 0, 1};
+    CHECK_EQ(t_request(s, CONIC_OP_KM_GET, b, 3, NULL), CONIC_ST_UNSUPPORTED);
+    CHECK_EQ(t_request(s, CONIC_OP_BT_INFO, NULL, 0, NULL), CONIC_ST_UNSUPPORTED);
+    CHECK_EQ(t_request(s, CONIC_OP_REBOOT, b, 2, NULL), CONIC_ST_UNSUPPORTED);
+    CHECK_EQ(t_request(s, CONIC_OP_KM_LAYER_ADD, NULL, 0, NULL), CONIC_ST_UNSUPPORTED);
+    t_resp r;
+    t_request(s, CONIC_OP_HELLO, NULL, 0, &r);
+    CHECK_EQ(conic_get_u32(r.data + 9) & (CONIC_CAP_KEYMAP | CONIC_CAP_LAYER_EDIT), 0);
+}
