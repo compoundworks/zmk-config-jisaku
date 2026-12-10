@@ -277,7 +277,7 @@ lk_base = {8: "&kp Q", 9: "&kp W", 13: "&kp A",
            40: "&conic_test 20", 41: "&conic_test 21", 42: "&conic_test 22", 43: "&conic_test 23",
            44: "&conic_test 24", 45: "&conic_test 25", 46: "&conic_test 28", 47: "&conic_test 29",
            48: "&conic_test 30", 49: "&conic_test 31", 50: "&conic_test 32", 51: "&conic_test 33",
-           52: "&conic_test 34", 53: "&conic_test 35"}
+           52: "&conic_test 34", 53: "&conic_test 35", 54: "&conic_test 37", 55: "&conic_test 38"}
 lk = {**lk_base, 33: "&studio_unlock"}
 both = lambda: [("PRESS", 8, 300), ("PRESS", 9, 10), ("RELEASE", 8, 10), ("RELEASE", 9, 10)]
 ev_l = (tap(40) + tap(13) + tap(41) + both() + tap(42)        # locked: KM_SET, TABLE_SET, REBOOT refused
@@ -292,6 +292,8 @@ ev_l = (tap(40) + tap(13) + tap(41) + both() + tap(42)        # locked: KM_SET, 
         + tap(44) + tap(40)                                    # security_lock 0 -> 1: closed at once
         + tap(49) + tap(50) + tap(40)                          # saved 0, current 1: DISCARD refused, still locked
         + tap(51) + tap(40)                                    # glue told "0" while locked: still locked
+        + tap(33) + tap(40)                                    # open again
+        + tap(54) + tap(55)                                    # port closed + KM_SET right after: LOCKED
         + END)
 snap_l = (tp(L_) + tp(A) + tp(L_) + [line("pressed", Q), line("pressed", W), line("released", Q), line("released", W)]
           + tp(L_)
@@ -304,6 +306,8 @@ snap_l = (tp(L_) + tp(A) + tp(L_) + [line("pressed", Q), line("pressed", W), lin
           + tp(O_) + tp(O_)
           + tp(O_) + tp(L_)
           + tp(O_) + tp(L_) + tp(L_)
+          + tp(O_) + tp(L_)
+          + tp(O_)
           + tp(O_) + tp(L_))
 # ZMK Studio needs a physical layout (app/src/physical_layouts.c BUILD_ASSERT): 8 x 8, the same
 # positions (row * 8 + column) through a row-major matrix transform
@@ -332,6 +336,12 @@ write("conic-lock",
              "auto-mouse layer answer LOCKED until &studio_unlock; HELLO and the Conic Link port closing lock again, "
              "security_lock = 0 lets everything through, 0 -> 1 locks at once, DISCARD does not open it.",
              "conic-lock", [lk], ev_l, PHYS_INC + conic_inc, PHYS_NODES + TEST_NODE), CONF_LOCK, snap_l)
+write("conic-lock-max-unlocked",
+      keymap("conic lock: an absolute limit (CONFIG_CONIC_LOCK_MAX_UNLOCKED_S, 3 s here, 1800 s on the keyboard) "
+             "closes the lock after it opened, whatever came in between.",
+             "conic-lock-max-unlocked", [lk], tap(33) + tap(40) + tap(40, before=3500) + END,
+             PHYS_INC + conic_inc, PHYS_NODES + TEST_NODE),
+      CONF_LOCK + "CONFIG_CONIC_LOCK_MAX_UNLOCKED_S=3\n", tp(O_) + tp(L_))
 write("conic-lock-no-unlock-key",
       keymap("conic lock without &studio_unlock anywhere in the keymap: nobody could open it, so the lock is "
              "not used (security_lock keeps its value 1): KM_SET passes, HELLO does not close anything.",

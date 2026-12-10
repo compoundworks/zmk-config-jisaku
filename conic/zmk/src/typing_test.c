@@ -37,6 +37,8 @@
  *  32  command DISCARD   33  the glue is told "security_lock = 0" (must not open ZMK Studio)
  *  34  command BT_SELECT profile 0   35  command OUTPUT_SELECT 0
  *  36  O if the Bluetooth link's queue keeps whole frames, their order, and cuts MTU - 3 pieces
+ *  37  the Conic Link port closes and a KM_SET (seq 0xA7) arrives right after it (test bytes "from USB")
+ *  38  the status of that KM_SET (LOCKED: the close is handled before the bytes)
  */
 
 #define DT_DRV_COMPAT conic_behavior_test_table
@@ -51,6 +53,8 @@
 #include <drivers/behavior.h>
 #include <dt-bindings/zmk/keys.h>
 #include <zmk/behavior.h>
+
+#include <conic/frame.h>
 
 #include "conic_zmk_internal.h"
 #include "typing_internal.h"
@@ -382,6 +386,22 @@ static void scenario(uint32_t n) {
     }
     case 36:
         answer(ble_queue_ok() ? O : N);
+        break;
+    case 37: { /* the USB port closes, and a KM_SET arrives right after (same main work run) */
+        uint8_t pl[3 + 10] = {0, 13, 1};
+        uint8_t frame[CONIC_FRAME_MAX];
+        put_kp(pl + 3, Z);
+        size_t n = conic_packet_build(CONIC_KIND_REQUEST, 0xA7, CONIC_OP_KM_SET, 0, pl, sizeof(pl), frame,
+                                      sizeof(frame));
+        conic_zmk_link_closed();
+        conic_zmk_test_rx(frame, n);
+        answer(n > 0 ? O : N);
+        break;
+    }
+    case 38: /* the status of that KM_SET */
+        answer_status(conic_zmk_core.last_req.op == CONIC_OP_KM_SET && conic_zmk_core.last_req.seq == 0xA7
+                          ? conic_zmk_core.last_req.status
+                          : -1);
         break;
     default:
         LOG_WRN("conic test: no scenario %d", n);

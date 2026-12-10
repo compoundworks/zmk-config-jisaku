@@ -124,8 +124,28 @@ static void keep_open_if_off(void) {
     }
 }
 
+/* An absolute limit (README「ロック」is the core's side): every ZMK Studio request, even a lock
+ * state read, pushes Studio's own 10 minutes on (zmk/app/src/studio/rpc.c handle_request), so a
+ * program that keeps asking could keep it open for ever. CONFIG_CONIC_LOCK_MAX_UNLOCKED_S after it
+ * opened, it closes whatever came in between (security_lock = 0 opens it again, as after a timeout). */
+static void max_unlocked_cb(struct k_work *work) {
+    ARG_UNUSED(work);
+    if (studio_unlocked()) {
+        LOG_INF("conic lock: open for %d s, closing", CONFIG_CONIC_LOCK_MAX_UNLOCKED_S);
+        zmk_studio_core_lock();
+    }
+}
+static K_WORK_DELAYABLE_DEFINE(max_unlocked_work, max_unlocked_cb);
+
 static int lock_listener(const zmk_event_t *eh) {
-    if (as_zmk_studio_core_lock_state_changed(eh) != NULL) {
+    const struct zmk_studio_core_lock_state_changed *ev = as_zmk_studio_core_lock_state_changed(eh);
+    if (ev != NULL) {
+        /* the event is raised once per change: UNLOCKED = it just opened */
+        if (ev->state == ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED) {
+            k_work_reschedule(&max_unlocked_work, K_SECONDS(CONFIG_CONIC_LOCK_MAX_UNLOCKED_S));
+        } else {
+            k_work_cancel_delayable(&max_unlocked_work);
+        }
         /* may be raised on the Studio RPC thread (disconnect): handle on the system workqueue.
          * Studio's own keymap edits are seen here too (they happen while it is unlocked) */
         atomic_set(&studio_changed, 1);
@@ -201,6 +221,15 @@ void conic_zmk_link_closed_on(uint8_t link) {
 }
 
 void conic_zmk_link_closed(void) { conic_zmk_link_closed_on(CONIC_LINK_USB); }
+
+void conic_zmk_lock_close_now(void) {
+#if CONIC_STUDIO_LOCK
+    /* ZMK Studio itself calls this from its RPC thread (rpc.c refresh_selected_transport) and the
+     * system workqueue (idle timeout); the listeners only set flags (ours) or encode a notification
+     * under Studio's transport mutex, held only while a reply is encoded */
+    zmk_studio_core_lock();
+#endif
+}
 
 void conic_zmk_lock_on_sysq(void) {
     atomic_val_t closed = atomic_set(&link_closed, 0);

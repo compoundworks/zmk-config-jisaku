@@ -59,7 +59,7 @@
                 &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
                 &none                  &studio_unlock         &none                  &none                  &none                  &none                  &none                  &none
                 &conic_test 20         &conic_test 21         &conic_test 22         &conic_test 23         &conic_test 24         &conic_test 25         &conic_test 28         &conic_test 29
-                &conic_test 30         &conic_test 31         &conic_test 32         &conic_test 33         &conic_test 34         &conic_test 35         &none                  &none
+                &conic_test 30         &conic_test 31         &conic_test 32         &conic_test 33         &conic_test 34         &conic_test 35         &conic_test 37         &conic_test 38
                 &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
             >;
         };
@@ -140,7 +140,15 @@
         ZMK_MOCK_PRESS(6,3,30)
         ZMK_MOCK_RELEASE(6,3,300)
         ZMK_MOCK_PRESS(5,0,30)
-        ZMK_MOCK_RELEASE(5,0,500)
+        ZMK_MOCK_RELEASE(5,0,300)
+        ZMK_MOCK_PRESS(4,1,30)
+        ZMK_MOCK_RELEASE(4,1,300)
+        ZMK_MOCK_PRESS(5,0,30)
+        ZMK_MOCK_RELEASE(5,0,300)
+        ZMK_MOCK_PRESS(6,6,30)
+        ZMK_MOCK_RELEASE(6,6,300)
+        ZMK_MOCK_PRESS(6,7,30)
+        ZMK_MOCK_RELEASE(6,7,500)
         ZMK_MOCK_PRESS(7,7,500)
         ZMK_MOCK_RELEASE(7,7,500)
     >;

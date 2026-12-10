@@ -60,6 +60,19 @@ static K_SEM_DEFINE(in_flight, CONIC_BLE_IN_FLIGHT, CONIC_BLE_IN_FLIGHT);
 static atomic_t rx_dropped;
 static uint32_t tx_gen; /* under tx_lock: bumped when tx_q is emptied, so a piece peeked before is not taken from new data */
 
+/* The cut: when the subscriber changes, the bytes the old one wrote and the core has not read yet
+ * are dropped, and nothing goes out on Bluetooth until the system workqueue has reset the link.
+ *   rx_in       bytes put into rx_q (Bluetooth RX thread only: write_rx and subscriber_set run there)
+ *   rx_cut      rx_in at the last cut;  rx_cut_gen  bumped at each cut (after rx_cut)
+ *   rx_out      bytes taken from rx_q, cut_seen  the last cut handled (system workqueue only)
+ * rx_cut / rx_cut_gen change under tx_lock, and conic_link_ble_send_frame() checks them under it:
+ * a frame the core sends after a cut and before the reset is dropped, not queued for the new one. */
+static uint32_t rx_in;
+static atomic_t rx_cut;
+static atomic_t rx_cut_gen;
+static uint32_t rx_out;
+static atomic_val_t cut_seen;
+
 static struct k_spinlock sub_lock;
 static struct bt_conn *subscriber; /* holds a reference */
 
@@ -77,7 +90,7 @@ static bool is_subscriber(struct bt_conn *conn) {
     return yes;
 }
 
-static void drop_tx(void) {
+static void drop_tx(void) { /* the send thread gave up, or no subscriber */
     k_mutex_lock(&tx_lock, K_FOREVER);
     ring_buf_reset(&conic_ble_tx_q);
     tx_gen++;
@@ -101,21 +114,32 @@ static void prefer_latency(struct bt_conn *conn, bool active) {
 }
 
 /* conn = the new subscriber, or NULL. Only when `only_if` is the subscriber (NULL = any).
- * gone = the old one disconnected (no connection parameters to put back). */
+ * gone = the old one disconnected (no connection parameters to put back).
+ * Runs on the Bluetooth RX thread (CCC write, write_rx, disconnected), the same thread that puts
+ * bytes into rx_q, so the cut sits exactly between the old one's bytes and the new one's. */
 static void subscriber_set(struct bt_conn *conn, struct bt_conn *only_if, bool gone) {
     struct bt_conn *old;
+    k_mutex_lock(&tx_lock, K_FOREVER);
     k_spinlock_key_t key = k_spin_lock(&sub_lock);
     old = subscriber;
     if ((only_if != NULL && old != only_if) || old == conn) {
         k_spin_unlock(&sub_lock, key);
+        k_mutex_unlock(&tx_lock);
         return;
     }
     subscriber = conn ? bt_conn_ref(conn) : NULL;
     k_spin_unlock(&sub_lock, key);
+    /* nothing meant for the old one goes to the new one: queued frames, unread requests */
+    ring_buf_reset(&conic_ble_tx_q);
+    tx_gen++;
+    atomic_set(&rx_cut, (atomic_val_t)rx_in);
+    atomic_inc(&rx_cut_gen);
+    k_mutex_unlock(&tx_lock);
 
-    drop_tx(); /* nothing meant for the old one goes to the new one */
     if (old != NULL) {
         LOG_INF("conic ble: link closed");
+        /* close the lock now, before the new one's first write is put into rx_q (lock.c) */
+        conic_zmk_lock_close_now();
         conic_zmk_link_closed_on(CONIC_LINK_BLE);
         if (!gone) {
             prefer_latency(old, false);
@@ -126,6 +150,7 @@ static void subscriber_set(struct bt_conn *conn, struct bt_conn *only_if, bool g
         LOG_INF("conic ble: link opened");
         prefer_latency(conn, true);
     }
+    conic_zmk_kick(); /* the system workqueue handles the cut */
 }
 
 static bool peer_is_host(struct bt_conn *conn) {
@@ -192,17 +217,55 @@ static ssize_t write_rx(struct bt_conn *conn, const struct bt_gatt_attr *attr, c
         conic_zmk_kick();
         return BT_GATT_ERR(BT_ATT_ERR_INSUFFICIENT_RESOURCES);
     }
+    rx_in += len;
     conic_zmk_kick();
     return len;
+}
+
+/* a cut came: drop the old one's unread bytes, reset the Bluetooth link in the core */
+static void handle_cut(atomic_val_t gen) {
+    uint32_t cut = (uint32_t)atomic_get(&rx_cut);
+    while ((int32_t)(cut - rx_out) > 0) {
+        uint32_t n = ring_buf_get(&conic_ble_rx_q, NULL, cut - rx_out);
+        if (n == 0) {
+            break;
+        }
+        rx_out += n;
+    }
+    conic_link_closed_on(&conic_zmk_core, CONIC_LINK_BLE); /* half-read frame, resend memory */
+    k_mutex_lock(&tx_lock, K_FOREVER);
+    cut_seen = gen; /* Bluetooth sends again (to the new one) */
+    k_mutex_unlock(&tx_lock);
+}
+
+bool conic_link_ble_rx_pending(void) {
+    return !ring_buf_is_empty(&conic_ble_rx_q) || atomic_get(&rx_cut_gen) != cut_seen ||
+           atomic_get(&rx_dropped) != 0;
 }
 
 void conic_link_ble_drain_rx(void) {
     uint8_t *buf;
     uint32_t n;
     /* single consumer (this, system workqueue), single producer (write_rx) */
-    while ((n = ring_buf_get_claim(&conic_ble_rx_q, &buf, UINT32_MAX)) > 0) {
+    for (;;) {
+        atomic_val_t gen = atomic_get(&rx_cut_gen);
+        if (gen != cut_seen) {
+            handle_cut(gen);
+            continue;
+        }
+        n = ring_buf_get_claim(&conic_ble_rx_q, &buf, UINT32_MAX);
+        if (n == 0) {
+            break;
+        }
+        if (atomic_get(&rx_cut_gen) != gen) {
+            /* cut while claiming: these may be the old one's bytes, handle the cut first */
+            ring_buf_get_finish(&conic_ble_rx_q, 0);
+            continue;
+        }
+        /* all claimed bytes came before any later cut (a cut records rx_in after them) */
         conic_rx_from(&conic_zmk_core, CONIC_LINK_BLE, buf, n);
         ring_buf_get_finish(&conic_ble_rx_q, n);
+        rx_out += n;
     }
     atomic_val_t dropped = atomic_set(&rx_dropped, 0);
     if (dropped > 0) {
@@ -217,8 +280,12 @@ int conic_link_ble_send_frame(const uint8_t *data, size_t len) {
     }
     bt_conn_unref(conn);
     k_mutex_lock(&tx_lock, K_FOREVER);
-    int ret = conic_ble_q_put(&conic_ble_tx_q, data, len);
+    /* after a cut and before the link was reset: a reply to (or an event for) the old one */
+    int ret = atomic_get(&rx_cut_gen) != cut_seen ? -ENOTCONN : conic_ble_q_put(&conic_ble_tx_q, data, len);
     k_mutex_unlock(&tx_lock);
+    if (ret == -ENOTCONN) {
+        return ret;
+    }
     if (ret < 0) {
         static uint32_t last_warn;
         if (k_uptime_get_32() - last_warn > 1000) {

@@ -65,6 +65,14 @@ config CONIC_LINK_THREAD_PRIORITY
 
 endif # CONIC_LINK_USB
 
+config CONIC_LOCK_MAX_UNLOCKED_S
+	int "Close the lock this many seconds after it opened, whatever came in between"
+	default 1800
+	range 1 86400
+	help
+	  ZMK Studio's own idle timeout is pushed on by every Studio request. This is the absolute
+	  limit (src/lock.c). Only with ZMK Studio locking.
+
 config CONIC_LINK_BLE
 	bool "Conic Link over Bluetooth (GATT service A05F0000-E4E1-45ED-9AF1-A5C0B9FBDCCA)"
 	depends on CONIC_CENTRAL && CONIC_CORE && ZMK_BLE

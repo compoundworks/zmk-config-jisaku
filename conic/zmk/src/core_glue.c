@@ -87,6 +87,21 @@ void conic_link_on_bytes(const uint8_t *data, size_t len) {
 }
 #endif
 
+#if IS_ENABLED(CONFIG_CONIC_TYPING_TEST)
+/* tests: bytes "from USB", handed over like conic_link_on_bytes() but without waiting */
+static uint8_t test_rx_buf[CONIC_FRAME_MAX];
+static bool test_rx;
+
+void conic_zmk_test_rx(const uint8_t *data, size_t len) {
+    len = MIN(len, sizeof(test_rx_buf));
+    memcpy(test_rx_buf, data, len);
+    test_rx = true;
+    rx_len = len;
+    rx_data = test_rx_buf;
+    conic_zmk_kick();
+}
+#endif
+
 static void drain_rx(void) {
     /* ZMK Studio can reorder layers without an event; refresh the copy before each request batch. */
     const uint8_t *d = rx_data;
@@ -96,11 +111,20 @@ static void drain_rx(void) {
         rx_len = 0;
         conic_on_layer_order_changed(&conic_zmk_core);
         conic_rx_from(&conic_zmk_core, CONIC_LINK_USB, d, n);
-        k_sem_give(&rx_done);
+#if IS_ENABLED(CONFIG_CONIC_TYPING_TEST)
+        if (test_rx) {
+            test_rx = false;
+        } else
+#endif
+        {
+            k_sem_give(&rx_done);
+        }
     }
 #if IS_ENABLED(CONFIG_CONIC_LINK_BLE)
-    conic_on_layer_order_changed(&conic_zmk_core);
-    conic_link_ble_drain_rx();
+    if (conic_link_ble_rx_pending()) { /* only when requests came (not on every key press) */
+        conic_on_layer_order_changed(&conic_zmk_core);
+        conic_link_ble_drain_rx();
+    }
 #endif
 }
 
@@ -183,6 +207,8 @@ static void main_work_cb(struct k_work *work) {
     if (!conic_zmk_ready()) {
         return; /* conic_zmk_start() kicks again once the core is up */
     }
+    /* close first: bytes that arrive after a link closed are always handled as locked */
+    conic_zmk_lock_on_sysq();
     drain_rx();
     conic_zmk_input_drain();
 

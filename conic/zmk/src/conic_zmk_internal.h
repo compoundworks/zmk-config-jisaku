@@ -73,6 +73,11 @@ void conic_zmk_lock_keymap_changed(void);
 void conic_zmk_link_closed(void);
 /* lock.c: that Conic Link (CONIC_LINK_USB / CONIC_LINK_BLE) closed; handled on the system workqueue */
 void conic_zmk_link_closed_on(uint8_t link);
+/* lock.c: close ZMK Studio's lock right now, from the calling thread (the Bluetooth RX thread when
+ * the Bluetooth app changes), not later on the system workqueue */
+void conic_zmk_lock_close_now(void);
+/* core_glue.c, CONFIG_CONIC_TYPING_TEST only: bytes as if they came from USB */
+void conic_zmk_test_rx(const uint8_t *data, size_t len);
 
 /* link_ble_queue.c: Bluetooth link pieces that do not touch Bluetooth (tested natively) */
 struct ring_buf;
@@ -83,7 +88,8 @@ size_t conic_ble_chunk_max(uint16_t att_mtu, size_t cap);
 
 /* link_ble.c (CONFIG_CONIC_LINK_BLE) */
 int conic_link_ble_send_frame(const uint8_t *data, size_t len); /* queued; 0 / -ENOTCONN / -ENOSPC */
-void conic_link_ble_drain_rx(void);                             /* system workqueue: bytes -> core */
+void conic_link_ble_drain_rx(void);
+bool conic_link_ble_rx_pending(void);                          /* bytes or a cut to handle */                             /* system workqueue: bytes -> core */
 
 /* ---- HAL pieces (hal_*.c) ---- */
 void conic_zmk_hal_keymap_fill(conic_hal *hal);
