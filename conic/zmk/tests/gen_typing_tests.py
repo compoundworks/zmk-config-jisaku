@@ -272,22 +272,38 @@ CONF_LOCK = CONF_TEST + """# ZMK Studio's lock (not implied on native_posix); no
 CONFIG_ZMK_STUDIO=y
 CONFIG_ZMK_STUDIO_LOCKING=y
 """
-lk = {8: "&kp Q", 9: "&kp W", 13: "&kp A", 62: "&studio_unlock",
-      40: "&conic_test 20", 41: "&conic_test 21", 42: "&conic_test 22", 43: "&conic_test 23",
-      44: "&conic_test 24", 45: "&conic_test 25"}
+# &studio_unlock at 33 = config/jisaku.keymap's place (layer "F キーと Bluetooth", right hand row 3, 2nd key)
+lk_base = {8: "&kp Q", 9: "&kp W", 13: "&kp A",
+           40: "&conic_test 20", 41: "&conic_test 21", 42: "&conic_test 22", 43: "&conic_test 23",
+           44: "&conic_test 24", 45: "&conic_test 25", 46: "&conic_test 28", 47: "&conic_test 29",
+           48: "&conic_test 30", 49: "&conic_test 31", 50: "&conic_test 32", 51: "&conic_test 33",
+           52: "&conic_test 34", 53: "&conic_test 35"}
+lk = {**lk_base, 33: "&studio_unlock"}
 both = lambda: [("PRESS", 8, 300), ("PRESS", 9, 10), ("RELEASE", 8, 10), ("RELEASE", 9, 10)]
 ev_l = (tap(40) + tap(13) + tap(41) + both() + tap(42)        # locked: KM_SET, TABLE_SET, REBOOT refused
-        + tap(62)                                              # &studio_unlock
+        + tap(47) + tap(48)                                    # am_layer refused, am_enabled passes
+        + tap(52) + tap(53)                                    # BT_SELECT, OUTPUT_SELECT refused
+        + tap(33)                                              # &studio_unlock
         + tap(40) + tap(13) + tap(41) + both()                 # now they pass: A -> Z, 8+9 -> X
-        + tap(45) + tap(40)                                    # port closed -> locked again
+        + tap(46) + tap(40)                                    # HELLO closes the lock
+        + tap(33) + tap(45) + tap(40)                          # open, port closed -> locked again
         + tap(43) + tap(40) + tap(45) + tap(40)                # security_lock = 0: passes, stays open
-        + tap(44) + tap(45) + tap(40)                          # security_lock = 1, closed: locked
+        + tap(46) + tap(40)                                    #   and HELLO does not close it
+        + tap(44) + tap(40)                                    # security_lock 0 -> 1: closed at once
+        + tap(49) + tap(50) + tap(40)                          # saved 0, current 1: DISCARD refused, still locked
+        + tap(51) + tap(40)                                    # glue told "0" while locked: still locked
         + END)
 snap_l = (tp(L_) + tp(A) + tp(L_) + [line("pressed", Q), line("pressed", W), line("released", Q), line("released", W)]
           + tp(L_)
+          + tp(L_) + tp(O_)
+          + tp(L_) + tp(L_)
           + tp(O_) + tp(Z) + tp(O_) + tp(X)
+          + tp(O_) + tp(L_)
           + tp(L_)
           + tp(O_) + tp(O_) + tp(O_)
+          + tp(O_) + tp(O_)
+          + tp(O_) + tp(L_)
+          + tp(O_) + tp(L_) + tp(L_)
           + tp(O_) + tp(L_))
 # ZMK Studio needs a physical layout (app/src/physical_layouts.c BUILD_ASSERT): 8 x 8, the same
 # positions (row * 8 + column) through a row-major matrix transform
@@ -312,9 +328,15 @@ PHYS_NODES = ("""    chosen {
     };
 """)
 write("conic-lock",
-      keymap("conic lock = ZMK Studio's lock: KM_SET / TABLE_SET / REBOOT answer LOCKED until &studio_unlock, "
-             "the Conic Link port closing locks again, security_lock = 0 lets everything through.",
+      keymap("conic lock = ZMK Studio's lock: KM_SET / TABLE_SET / REBOOT / BT_SELECT / OUTPUT_SELECT and the "
+             "auto-mouse layer answer LOCKED until &studio_unlock; HELLO and the Conic Link port closing lock again, "
+             "security_lock = 0 lets everything through, 0 -> 1 locks at once, DISCARD does not open it.",
              "conic-lock", [lk], ev_l, PHYS_INC + conic_inc, PHYS_NODES + TEST_NODE), CONF_LOCK, snap_l)
+write("conic-lock-no-unlock-key",
+      keymap("conic lock without &studio_unlock anywhere in the keymap: nobody could open it, so the lock is "
+             "not used (security_lock keeps its value 1): KM_SET passes, HELLO does not close anything.",
+             "conic-lock-no-unlock-key", [lk_base], tap(40) + tap(13) + tap(46) + tap(40) + END,
+             PHYS_INC + conic_inc, PHYS_NODES + TEST_NODE), CONF_LOCK, tp(O_) + tp(Z) + tp(O_) + tp(O_))
 
 # ------------------------------------------------------------------ a combo with a click key, counted once
 CONF_POINT = CONF_TEST + "CONFIG_ZMK_POINTING=y\n"

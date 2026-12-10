@@ -167,6 +167,7 @@ static int km_set(void *ctx, uint8_t layer, uint8_t position, const conic_bindin
         return -CONIC_ST_BAD_ARGS;
     }
 #endif
+    conic_zmk_lock_keymap_changed();
     return st(zmk_keymap_set_layer_binding_at_idx(layer, position, zb));
 }
 
@@ -178,6 +179,7 @@ static int km_save(void *ctx) {
 
 static int km_discard(void *ctx) {
     ARG_UNUSED(ctx);
+    conic_zmk_lock_keymap_changed();
     return st(zmk_keymap_discard_changes());
 }
 
@@ -188,6 +190,7 @@ static bool km_has_unsaved(void *ctx) {
 
 static int km_factory(void *ctx) {
     ARG_UNUSED(ctx);
+    conic_zmk_lock_keymap_changed();
     int err = zmk_keymap_reset_settings();
     return err < 0 ? -CONIC_ST_STORAGE : 0;
 }
@@ -263,11 +266,13 @@ static int layer_set_name(void *ctx, uint8_t index, const char *name, size_t len
 
 static int layer_move(void *ctx, uint8_t from, uint8_t to) {
     ARG_UNUSED(ctx);
+    conic_zmk_lock_keymap_changed();
     return st(zmk_keymap_move_layer(from, to));
 }
 
 static int layer_add(void *ctx) {
     ARG_UNUSED(ctx);
+    conic_zmk_lock_keymap_changed();
     return st(zmk_keymap_add_layer());
 }
 
@@ -280,6 +285,7 @@ static int layer_remove(void *ctx, uint8_t index) {
     if (zmk_keymap_layer_active(id)) {
         zmk_keymap_layer_deactivate(id);
     }
+    conic_zmk_lock_keymap_changed();
     return st(zmk_keymap_remove_layer(index));
 }
 #endif /* CONFIG_ZMK_KEYMAP_LAYER_REORDERING */

@@ -9,7 +9,15 @@
  *    parameter changes, and whenever something locks it: idle timeout, Studio disconnect,
  *    Conic Link closed)
  *  - Conic Link port closed (DTR fell): conic_link_closed() and zmk_studio_core_lock(), the same
- *    direction as Studio's CONFIG_ZMK_STUDIO_LOCK_ON_DISCONNECT
+ *    direction as Studio's CONFIG_ZMK_STUDIO_LOCK_ON_DISCONNECT (polled once a second: shorter
+ *    open/close cycles are missed, HELLO below is the main path)
+ *  - lock_close (the core calls it on HELLO) -> zmk_studio_core_lock()
+ *  - security_lock 0 -> 1: zmk_studio_core_lock() right away. 1 -> 0 never opens ZMK Studio by
+ *    itself (a DISCARD while locked must not open it); only the boot load and a later lock event
+ *    re-open it while the parameter is 0.
+ *  - no &studio_unlock anywhere in the keymap: the lock is not used (is_unlocked = true, the
+ *    parameter keeps its value, ZMK Studio is left as it is). Checked at boot, after the conic
+ *    keymap/layer commands and on every ZMK Studio lock event (Studio's own keymap edits).
  *
  * Without ZMK Studio locking (right_log, native tests without Studio) is_unlocked stays NULL:
  * the core treats everything as unlocked (and HELLO does not report LOCKING).
@@ -24,6 +32,10 @@
 #include <drivers/behavior.h>
 #include <zmk/behavior.h>
 #include <zmk/event_manager.h>
+#include <zmk/keymap.h>
+#include <zmk/matrix.h>
+
+#include <string.h>
 
 #include <conic/conic_zmk.h>
 
@@ -33,7 +45,7 @@ LOG_MODULE_DECLARE(conic, CONFIG_CONIC_LOG_LEVEL);
 
 #define CONIC_STUDIO_LOCK (IS_ENABLED(CONFIG_ZMK_STUDIO_LOCKING) && IS_ENABLED(CONFIG_ZMK_STUDIO_RPC))
 
-static atomic_t lock_changed;
+static atomic_t lock_changed;   /* conic_on_lock_changed() on the system workqueue */
 static atomic_t link_closed;
 
 #if CONIC_STUDIO_LOCK
@@ -43,9 +55,59 @@ static bool studio_unlocked(void) {
     return zmk_studio_core_get_lock_state() == ZMK_STUDIO_CORE_LOCK_STATE_UNLOCKED;
 }
 
+static atomic_t studio_changed;                    /* ZMK Studio's lock state changed */
+static atomic_t keymap_dirty = ATOMIC_INIT(1);     /* look for &studio_unlock again */
+
+#define CONIC_HAS_UNLOCK_KEY DT_HAS_COMPAT_STATUS_OKAY(zmk_behavior_studio_unlock)
+
+/* false = no &studio_unlock in the keymap: nobody could open the lock, so it is not used */
+static bool has_unlock_key = true;
+
+#if CONIC_HAS_UNLOCK_KEY
+static bool scan_unlock_key(void) {
+    const char *name = DEVICE_DT_GET(DT_INST(0, zmk_behavior_studio_unlock))->name;
+    for (int i = 0; i < ZMK_KEYMAP_LAYERS_LEN; i++) {
+        zmk_keymap_layer_id_t id = zmk_keymap_layer_index_to_id(i);
+        if (id == ZMK_KEYMAP_LAYER_ID_INVAL) {
+            continue;
+        }
+        for (int pos = 0; pos < ZMK_KEYMAP_LEN; pos++) {
+            const struct zmk_behavior_binding *b = zmk_keymap_get_layer_binding_at_idx(id, pos);
+            if (b != NULL && b->behavior_dev != NULL && strcmp(b->behavior_dev, name) == 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+#else
+static bool scan_unlock_key(void) { return false; }
+#endif
+
+static void recheck_unlock_key(void) {
+    bool found = scan_unlock_key();
+    if (found != has_unlock_key) {
+        has_unlock_key = found;
+        if (found) {
+            LOG_INF("conic lock: &studio_unlock is in the keymap, the lock is used again");
+        } else {
+            LOG_WRN("conic lock: no &studio_unlock in the keymap, the lock is not used "
+                    "(security_lock %d kept)",
+                    conic_zmk_ready() ? (int)conic_param(&conic_zmk_core, CONIC_PID_SYSTEM_SECURITY_LOCK) : -1);
+        }
+        atomic_set(&lock_changed, 1);
+    }
+}
+
 static bool hal_is_unlocked(void *ctx) {
     ARG_UNUSED(ctx);
-    return studio_unlocked();
+    return !has_unlock_key || studio_unlocked();
+}
+
+static void hal_lock_close(void *ctx) {
+    ARG_UNUSED(ctx);
+    recheck_unlock_key(); /* HELLO: also catches keymap edits no event told us about */
+    zmk_studio_core_lock();
 }
 
 static void hal_lock_touch(void *ctx) {
@@ -63,8 +125,10 @@ static void keep_open_if_off(void) {
 
 static int lock_listener(const zmk_event_t *eh) {
     if (as_zmk_studio_core_lock_state_changed(eh) != NULL) {
-        /* may be raised on the Studio RPC thread (disconnect): handle on the system workqueue */
-        atomic_set(&lock_changed, 1);
+        /* may be raised on the Studio RPC thread (disconnect): handle on the system workqueue.
+         * Studio's own keymap edits are seen here too (they happen while it is unlocked) */
+        atomic_set(&studio_changed, 1);
+        atomic_set(&keymap_dirty, 1);
         conic_zmk_kick();
     }
     return ZMK_EV_EVENT_BUBBLE;
@@ -93,21 +157,37 @@ void conic_zmk_hal_lock_fill(conic_hal *hal) {
 #if CONIC_STUDIO_LOCK
     hal->is_unlocked = hal_is_unlocked;
     hal->lock_touch = hal_lock_touch;
+    hal->lock_close = hal_lock_close;
 #endif
     hal->binding_validate = hal_binding_validate;
 }
 
 void conic_zmk_lock_boot(void) {
 #if CONIC_STUDIO_LOCK
+    /* after the storage load: a stored 0 opens ZMK Studio (the one exception to "0 never opens") */
+    recheck_unlock_key();
     keep_open_if_off();
 #endif
 }
 
 void conic_zmk_lock_param_changed(int32_t value) {
-    ARG_UNUSED(value);
 #if CONIC_STUDIO_LOCK
-    keep_open_if_off();
+    if (value != 0) {
+        /* 0 -> 1 (the only change to non-zero): close at once, do not wait for a port close */
+        zmk_studio_core_lock();
+    }
+    /* value 0: do not open ZMK Studio here. When it is unlocked it stays so; when it is locked
+     * (a DISCARD while locked) it stays locked */
     atomic_set(&lock_changed, 1); /* EV_STATUS (flags bit 5) follows the parameter */
+    conic_zmk_kick();
+#else
+    ARG_UNUSED(value);
+#endif
+}
+
+void conic_zmk_lock_keymap_changed(void) {
+#if CONIC_STUDIO_LOCK
+    atomic_set(&keymap_dirty, 1);
     conic_zmk_kick();
 #endif
 }
@@ -124,10 +204,16 @@ void conic_zmk_lock_on_sysq(void) {
         zmk_studio_core_lock(); /* raises lock_state_changed -> handled below / next run */
 #endif
     }
-    if (atomic_set(&lock_changed, 0)) {
 #if CONIC_STUDIO_LOCK
-        keep_open_if_off();
+    if (atomic_set(&keymap_dirty, 0)) {
+        recheck_unlock_key();
+    }
+    if (atomic_set(&studio_changed, 0)) {
+        keep_open_if_off(); /* security_lock = 0: something closed it (timeout, disconnect, port) */
+        atomic_set(&lock_changed, 1);
+    }
 #endif
+    if (atomic_set(&lock_changed, 0)) {
         conic_on_lock_changed(&conic_zmk_core);
     }
 }

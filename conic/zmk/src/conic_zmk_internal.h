@@ -67,6 +67,8 @@ void conic_zmk_lock_boot(void);
 void conic_zmk_lock_on_sysq(void);
 /* parameter security_lock changed (hal_device.c) */
 void conic_zmk_lock_param_changed(int32_t value);
+/* lock.c: the keymap or the layers changed (look for &studio_unlock again) */
+void conic_zmk_lock_keymap_changed(void);
 /* the Conic Link port was closed (DTR fell, link_uart.c, any thread) */
 void conic_zmk_link_closed(void);
 

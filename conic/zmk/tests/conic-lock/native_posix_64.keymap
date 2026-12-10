@@ -1,5 +1,5 @@
 /*
- * conic lock = ZMK Studio's lock: KM_SET / TABLE_SET / REBOOT answer LOCKED until &studio_unlock, the Conic Link port closing locks again, security_lock = 0 lets everything through.
+ * conic lock = ZMK Studio's lock: KM_SET / TABLE_SET / REBOOT / BT_SELECT / OUTPUT_SELECT and the auto-mouse layer answer LOCKED until &studio_unlock; HELLO and the Conic Link port closing lock again, security_lock = 0 lets everything through, 0 -> 1 locks at once, DISCARD does not open it.
  * Run on Linux / GitHub Actions only (native_posix_64 does not build on macOS):
  *   ZMK_EXTRA_MODULES=<zmk-config> ZMK_SRC_DIR=zmk/app zmk/app/run-test.sh conic/zmk/tests/conic-lock
  * 8 x 8 mock matrix, position = row * 8 + column (the same numbers as config/jisaku.keymap).
@@ -57,10 +57,10 @@
                 &kp Q                  &kp W                  &none                  &none                  &none                  &kp A                  &none                  &none
                 &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
                 &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &studio_unlock         &none                  &none                  &none                  &none                  &none                  &none
+                &conic_test 20         &conic_test 21         &conic_test 22         &conic_test 23         &conic_test 24         &conic_test 25         &conic_test 28         &conic_test 29
+                &conic_test 30         &conic_test 31         &conic_test 32         &conic_test 33         &conic_test 34         &conic_test 35         &none                  &none
                 &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
-                &conic_test 20         &conic_test 21         &conic_test 22         &conic_test 23         &conic_test 24         &conic_test 25         &none                  &none
-                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
-                &none                  &none                  &none                  &none                  &none                  &none                  &studio_unlock         &none
             >;
         };
 
@@ -85,8 +85,16 @@
         ZMK_MOCK_RELEASE(1,1,300)
         ZMK_MOCK_PRESS(5,2,30)
         ZMK_MOCK_RELEASE(5,2,300)
-        ZMK_MOCK_PRESS(7,6,30)
-        ZMK_MOCK_RELEASE(7,6,300)
+        ZMK_MOCK_PRESS(5,7,30)
+        ZMK_MOCK_RELEASE(5,7,300)
+        ZMK_MOCK_PRESS(6,0,30)
+        ZMK_MOCK_RELEASE(6,0,300)
+        ZMK_MOCK_PRESS(6,4,30)
+        ZMK_MOCK_RELEASE(6,4,300)
+        ZMK_MOCK_PRESS(6,5,30)
+        ZMK_MOCK_RELEASE(6,5,300)
+        ZMK_MOCK_PRESS(4,1,30)
+        ZMK_MOCK_RELEASE(4,1,300)
         ZMK_MOCK_PRESS(5,0,30)
         ZMK_MOCK_RELEASE(5,0,300)
         ZMK_MOCK_PRESS(1,5,30)
@@ -97,6 +105,12 @@
         ZMK_MOCK_PRESS(1,1,10)
         ZMK_MOCK_RELEASE(1,0,10)
         ZMK_MOCK_RELEASE(1,1,300)
+        ZMK_MOCK_PRESS(5,6,30)
+        ZMK_MOCK_RELEASE(5,6,300)
+        ZMK_MOCK_PRESS(5,0,30)
+        ZMK_MOCK_RELEASE(5,0,300)
+        ZMK_MOCK_PRESS(4,1,30)
+        ZMK_MOCK_RELEASE(4,1,300)
         ZMK_MOCK_PRESS(5,5,30)
         ZMK_MOCK_RELEASE(5,5,300)
         ZMK_MOCK_PRESS(5,0,30)
@@ -109,10 +123,22 @@
         ZMK_MOCK_RELEASE(5,5,300)
         ZMK_MOCK_PRESS(5,0,30)
         ZMK_MOCK_RELEASE(5,0,300)
+        ZMK_MOCK_PRESS(5,6,30)
+        ZMK_MOCK_RELEASE(5,6,300)
+        ZMK_MOCK_PRESS(5,0,30)
+        ZMK_MOCK_RELEASE(5,0,300)
         ZMK_MOCK_PRESS(5,4,30)
         ZMK_MOCK_RELEASE(5,4,300)
-        ZMK_MOCK_PRESS(5,5,30)
-        ZMK_MOCK_RELEASE(5,5,300)
+        ZMK_MOCK_PRESS(5,0,30)
+        ZMK_MOCK_RELEASE(5,0,300)
+        ZMK_MOCK_PRESS(6,1,30)
+        ZMK_MOCK_RELEASE(6,1,300)
+        ZMK_MOCK_PRESS(6,2,30)
+        ZMK_MOCK_RELEASE(6,2,300)
+        ZMK_MOCK_PRESS(5,0,30)
+        ZMK_MOCK_RELEASE(5,0,300)
+        ZMK_MOCK_PRESS(6,3,30)
+        ZMK_MOCK_RELEASE(6,3,300)
         ZMK_MOCK_PRESS(5,0,30)
         ZMK_MOCK_RELEASE(5,0,500)
         ZMK_MOCK_PRESS(7,7,500)

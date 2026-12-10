@@ -161,8 +161,8 @@
             display-name = "F キーと Bluetooth";
             bindings = <
   &trans                 &kp PG_DN              &kp F1                 &kp F2                 &kp F3                 &kp F4                 &trans                   &bt BT_SEL 0           &bt BT_SEL 1           &bt BT_SEL 2           &bt BT_SEL 3           &bt BT_CLR
-  &trans                 &kp F5                 &kp F6                 &kp F7                 &kp F8                 &kp F23                &trans                   &out OUT_USB           &out OUT_BLE           &studio_unlock         &trans                 &sys_reset             &bootloader
-  &trans                 &kp F9                 &kp F10                &kp F11                &kp F12                &kp SPACE              &trans                   &trans                 &trans                 &trans                 &trans                 &trans                 &trans                 &trans
+  &trans                 &kp F5                 &kp F6                 &kp F7                 &kp F8                 &kp F23                &trans                   &out OUT_USB           &out OUT_BLE           &trans                 &trans                 &sys_reset             &bootloader
+  &trans                 &kp F9                 &kp F10                &kp F11                &kp F12                &kp SPACE              &trans                   &trans                 &studio_unlock         &trans                 &trans                 &trans                 &trans                 &trans
   &trans                 &kp LA(Z)              &trans                 &trans                 &trans                 &trans                 &trans                   &kp LA(SPACE)          &kp LG(SPACE)          &trans                 &trans                 &trans                 &trans
   &trans                 &trans                 &trans                 &trans                 &trans                   &trans                 &trans                 &trans                 &trans                 &trans
             >;

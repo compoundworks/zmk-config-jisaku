@@ -619,9 +619,9 @@ ZMK の元の並び（hold_tap → combo → tap_dance → keymap）と同じ順
 ## 変えた事
 - **保存の版の鍵**: `core_glue.c` の `key_name` が `CONIC_STORAGE_KEY_VERSION` を `conic/ver` にし、起動の読み込みが `ver` を `conic_storage_put()` に渡す（名前から鍵への変換は `parse_key`・`conic_zmk_storage_put_named()` にまとめた）。`l_sleep`（左手の眠りの時間）と知らない名前は飛ばす。
 - **ロック = ZMK Studio のロック**（`src/lock.c`）: `is_unlocked` = `zmk_studio_core_get_lock_state()`、`lock_touch` = `zmk_studio_core_reschedule_lock_timeout()`、`zmk_studio_core_lock_state_changed` で `conic_on_lock_changed()`（Studio の RPC の thread から来る事があるので、印を付けて system workqueue で呼ぶ）。右手は `CONFIG_ZMK_STUDIO_LOCKING=y`（ZMK の既定のまま: 600 秒何も来なければ閉じる・Studio の接続が切れたら閉じる）。Conic の命令でも 600 秒が延びる。
-  - `security_lock` = 0: 起動の時・値が変わった時・何かが閉じた時（時間切れ・切断・ポートが閉じた）に `zmk_studio_core_unlock()` で Studio も開けたままにする。
+  - `security_lock` = 0: 起動の時・何かが閉じた時（時間切れ・切断・ポートが閉じた）に `zmk_studio_core_unlock()` で Studio も開けたままにする（値が 0 に変わった時には開けない形に変えた＝下の「ロックのすり抜けを塞ぐ」）。
   - ZMK Studio が無い版（`right_log`・Studio を入れない native のテスト）は `is_unlocked` を NULL のまま: 計算部分は全部「外れている」扱い。
-- **ロックを外すキー**: `config/jisaku.keymap` の「F キーと Bluetooth」のレイヤー、右手2段目の `&out OUT_BLE` の右隣を `&studio_unlock`（`&sys_reset` とは1つ空ける）。`&studio_unlock` は locality を指定していない（＝ `BEHAVIOR_LOCALITY_CENTRAL`・ソースで確認）ので、左手の基板のキーに置いても右手（central）で動く。`right_log` には Studio が無いので、このキーは何もしない。
+- **ロックを外すキー**: 始めは「F キーと Bluetooth」のレイヤーの右手2段目 `&out OUT_BLE` の右隣に置いた。今の場所は下の「ロックのすり抜けを塞ぐ」。`&studio_unlock` は locality を指定していない（＝ `BEHAVIOR_LOCALITY_CENTRAL`・ソースで確認）ので、左手の基板のキーに置いても右手（central）で動く。`right_log` には Studio が無いので、このキーは何もしない。
 - **binding_validate** = `zmk_behavior_validate_binding()`（ZMK Studio の割り当ての書き込みと同じ検査）。behavior が無い時は NOT_FOUND、引数が合わない時は OUT_OF_RANGE。parameter metadata を持たない behavior（`&conic_sl`・`&conic_enc`）は検査できないので通す。
 - **ポートが閉じた時**: `link_uart.c` が 1 秒ごとに DTR を見て、高 → 低で `conic_link_closed()` と `zmk_studio_core_lock()`（Studio の「切れたら閉じる」と同じ向き）。使われていなかった `conic_link_send()` と `CONFIG_CONIC_LINK_TX_TIMEOUT_MS` を消した。
 - **マクロ**: 一番外のマクロが終わったら、押したまま残った物を全部離す（ZMK のマクロは `&macro_press` だけで終えると押したまま残る。conic はわざと残さない）。1回の `run()` で進める手順は 32 まで（越えたら 1 tick 譲る）。WAIT は `CONIC_MACRO_WAIT_MAX_MS`（10 秒）で切る。CALL の先は param1 の 32 ビット全部で 32 未満か見る（前の `MIN(param1, 0xFF)` でも越えた物は通らなかったが、検査と同じ書き方にした）。
@@ -653,7 +653,7 @@ ZMK の元の並び（hold_tap → combo → tap_dance → keymap）と同じ順
 `&conic_test` の答えはキーで出す（O = OK／正しい、L = LOCKED、N = それ以外）。native のテストでは SAVE が書けない（`CONFIG_SETTINGS_NONE`）ので、`conic/ver` を書く所（`key_name`）は組み立てでしか確かめていない。
 
 ## 実機で確かめる事
-1. **ロック**: 右手を書き込み、Conic のアプリで割り当てを変える → LOCKED（アプリにロックの知らせが出る）。F キーと Bluetooth のレイヤーで `&out OUT_BLE` の右隣を押す → 変えられる。10 分何もしない・アプリを閉じる（ポートが閉じる）・ZMK Studio の接続を切る → また LOCKED。
+1. **ロック**: 右手を書き込み、Conic のアプリで割り当てを変える → LOCKED（アプリにロックの知らせが出る）。F キーと Bluetooth のレイヤーで `&studio_unlock`（場所は下の節）を押す → 変えられる。10 分何もしない・アプリを閉じる（ポートが閉じる）・ZMK Studio の接続を切る → また LOCKED。
 2. **ZMK Studio**: 同じキーで ZMK Studio のロックも外れる。Conic の命令を送っている間は 10 分たっても閉じない。
 3. **security_lock = 0**: アプリで 0 にして保存 → 再起動しても、ZMK Studio もロックなしで使える。1 に戻すと次に閉じた時から効く。
 4. **保存の版**: SAVE が OK を返し（前は STORAGE の見込み）、再起動後も値が残る。
@@ -662,3 +662,22 @@ ZMK の元の並び（hold_tap → combo → tap_dance → keymap）と同じ順
 7. **左手の眠りの時間**: 両手をつないだまま右手だけ再起動 → 左手が眠りの時間を受け取る（記録用の版のログ）。
 8. **クリックのキーを含むコンボ**: 割り当てたコンボを途中で崩しても、オートマウスレイヤーが時間で戻る。
 9. **スタック**: 上の「スタックの使い方を見る」。
+
+---
+
+# ロックのすり抜けを塞ぐ（2026-12-10・2回目）
+
+別の担当の見直しで見つかった道を、計算部分（`6344197`・定義のハッシュ 0xB3581D34）と合わせて塞いだ。計算部分の決まりは `conic/README.md`「ロック」。
+
+## 変えた事
+- **HELLO で閉じる**: HAL の `lock_close` = `zmk_studio_core_lock()`（`src/lock.c`）。計算部分は `security_lock` = 1 の時だけ、HELLO を受けると呼ぶ。新しくつないだアプリは必ず HELLO を送るので、これが閉じる主な道になる。
+- **0 → 1 ですぐ閉じる**: `security_lock` が 1 になった通知で、その場で `zmk_studio_core_lock()`（前は次にポートが閉じるか時間切れまで開いたままだった）。
+- **0 の通知では開けない**: `security_lock` = 0 の通知（`conic_zmk_lock_param_changed(0)`）では ZMK Studio を開けない。開いていればそのまま、閉じていれば閉じたまま（ロック中の DISCARD で開かないように。計算部分もロック中の DISCARD ではこの値を戻さない＝二重の守り）。例外は起動の時だけ: 保存した値が 0 なら起動の時に開ける。0 のまま何かが閉じた時（時間切れ・切断・ポート）に開け直すのは前のまま。
+- **`security_lock` 以外のロックの下のパラメーター**（`conic_param_needs_unlock()`: trackball・trackpad・stick の mode、trackball・trackpad の am_layer）: ZMK につなぐ側でこれらを特別に扱っている所は無い（`hal_device.c` の `param_changed` が特別に扱うのは `security_lock` だけ）。ロック中に変えさせないのは計算部分が受け持つ。
+- **`&studio_unlock` が無い割り当て**: 全部のレイヤーの全部の位置を見て、どこにも無ければロックを使わない（`is_unlocked` がいつも「外れている」を返す・`security_lock` の値は変えない・ZMK Studio のロックには触らない）。見る時: 起動の時（保存の読み込みの後）、conic の KM_SET・DISCARD・レイヤーの並べ替え・足す・消す・出荷時に戻すの後、ZMK Studio のロックの状態が変わった時（Studio での割り当ての変更はロックが開いている間にしか起きないので、閉じた時に見直せる）、HELLO の時。無い／また有る、に変わった時はログに `conic lock: no &studio_unlock in the keymap, the lock is not used`（WRN）／`... the lock is used again`（INF）を出し、STATUS の flags（ロック中）も変わる。
+  - その時は、アプリの『設定を全部消して入れ直す』で抜ける（出荷時の割り当てには `&studio_unlock` がある）。
+  - 押せる場所にあるか（そのレイヤーへ行けるか）は見ない。
+- **ロックを外すキーの場所**: 「F キーと Bluetooth」のレイヤーの右手3段目の2つ目（位置 33・基本のレイヤーでは G）。真上（位置 19）が `&out OUT_USB`、左右（位置 32・34）は `&trans`。前の場所（右手2段目の `&out OUT_BLE` の右隣・位置 21）は `&trans` に戻した。`conic/sim/gen/keymap_default.c` を `make keymap` で作り直した。
+- **呼び合いの深さ**: 4 段を越えて断った「押す」を覚えておき（8 件まで）、同じ behavior・引数・位置の「離す」が来たら、どの深さでも通さず忘れる（断った押す の離すだけが通る事を無くす）。9 件目からは古い物から忘れ、その離すは前のまま通る（離すだけなので、押したまま残る事は無い）。「離す」が 4 段を越えた所で来た時は前のまま断る。
+- **DTR の見回り**: そのまま（1 秒ごと）。**1 秒より短い開け閉めは見逃す**。HELLO で閉じるので、見逃しても次のアプリは閉じた状態から始まる。
+- **記録用の右手の版（`right_log`）**: 記録用の版はロックなし。普段使いに入れない。Studio とロックを入れて組み立ててみると収まる（`build.sh right_log -S studio-rpc-usb-uart -- -DCONFIG_ZMK_STUDIO=y`: FLASH 399,632 B／692 KB・RAM 135,706 B／256 KB・UF2 799,744 B）が、USB の CDC ACM の口が 3 つ（記録・ZMK Studio・Conic Link）になり、2026-11-30 に「ZMK Studio は USB の口を取り合う」として切った事情を実機で確かめていないので、入れていない。そのため `&studio_unlock` が無い時のログ（上）は、今の組み立てでは実機で見られない（Studio の入った版は記録を出さない）。STATUS に出すには計算部分に印を足す必要がある。

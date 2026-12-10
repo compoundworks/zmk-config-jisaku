@@ -30,6 +30,12 @@
  *  25  the Conic Link port closed (what link_uart.c reports when DTR falls)
  *  26  table 1 #0 = combo keys 9+8+10 -> &kp X (a combo whose keys include a click key)
  *  27  O if no click key is counted as held (core mouse_held == 0)
+ *  28  command HELLO (closes the lock: HAL lock_close)
+ *  29  command PARAM_SET trackball_am_layer (under the lock), answers the item's status
+ *  30  command PARAM_SET trackball_am_enabled (not under the lock), answers the item's status
+ *  31  the saved security_lock = 0 (core's param_saved; the current value is not touched)
+ *  32  command DISCARD   33  the glue is told "security_lock = 0" (must not open ZMK Studio)
+ *  34  command BT_SELECT profile 0   35  command OUTPUT_SELECT 0
  */
 
 #define DT_DRV_COMPAT conic_behavior_test_table
@@ -278,6 +284,44 @@ static void scenario(uint32_t n) {
     case 27:
         answer(conic_zmk_core.mouse_held == 0 ? O : N);
         break;
+    case 28: /* HELLO (a newly connected app always sends it): closes the lock */
+        answer_status(command(CONIC_OP_HELLO, NULL, 0));
+        break;
+    case 29:   /* PARAM_SET trackball_am_layer (under the lock) -> the item's status */
+    case 30: { /* PARAM_SET trackball_am_enabled (outside the lock) -> the item's status */
+        uint16_t id = n == 29 ? CONIC_PID_TRACKBALL_AM_LAYER : CONIC_PID_TRACKBALL_AM_ENABLED;
+        int32_t v = conic_param(&conic_zmk_core, id) == 0 ? 1 : 0; /* always a change */
+        uint8_t pl[1 + 6] = {1, (uint8_t)id, (uint8_t)(id >> 8), (uint8_t)v, 0, 0, 0};
+        int st = command(CONIC_OP_PARAM_SET, pl, sizeof(pl));
+        /* answer: items[u8]{id u16, status u8, value i32} */
+        answer_status(st != CONIC_ST_OK ? st : conic_zmk_core.resp[0] == 1 ? conic_zmk_core.resp[3] : -1);
+        break;
+    }
+    case 31: { /* the saved security_lock is 0 (the current one stays as it is) */
+        int i = conic_param_index(CONIC_PID_SYSTEM_SECURITY_LOCK);
+        if (i >= 0) {
+            conic_zmk_core.param_saved[i] = 0;
+        }
+        answer(i >= 0 ? O : N);
+        break;
+    }
+    case 32:
+        answer_status(command(CONIC_OP_DISCARD, NULL, 0));
+        break;
+    case 33: /* the glue told "security_lock is 0" while locked: must not open ZMK Studio */
+        conic_zmk_lock_param_changed(0);
+        answer(O);
+        break;
+    case 34: {
+        static const uint8_t pl[1] = {0};
+        answer_status(command(CONIC_OP_BT_SELECT, pl, sizeof(pl)));
+        break;
+    }
+    case 35: {
+        static const uint8_t pl[1] = {0};
+        answer_status(command(CONIC_OP_OUTPUT_SELECT, pl, sizeof(pl)));
+        break;
+    }
     default:
         LOG_WRN("conic test: no scenario %d", n);
         break;

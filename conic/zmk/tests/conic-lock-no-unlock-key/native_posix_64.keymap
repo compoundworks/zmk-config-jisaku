@@ -1,0 +1,87 @@
+/*
+ * conic lock without &studio_unlock anywhere in the keymap: nobody could open it, so the lock is not used (security_lock keeps its value 1): KM_SET passes, HELLO does not close anything.
+ * Run on Linux / GitHub Actions only (native_posix_64 does not build on macOS):
+ *   ZMK_EXTRA_MODULES=<zmk-config> ZMK_SRC_DIR=zmk/app zmk/app/run-test.sh conic/zmk/tests/conic-lock-no-unlock-key
+ * 8 x 8 mock matrix, position = row * 8 + column (the same numbers as config/jisaku.keymap).
+ */
+#include <dt-bindings/zmk/keys.h>
+#include <behaviors.dtsi>
+#include <dt-bindings/zmk/kscan_mock.h>
+
+#include <dt-bindings/zmk/matrix_transform.h>
+#include <physical_layouts.dtsi>
+#include <conic_typing.dtsi>
+
+/ {
+    chosen {
+        zmk,physical-layout = &test_layout;
+    };
+
+    test_transform: test_transform {
+        compatible = "zmk,matrix-transform";
+        rows = <8>;
+        columns = <8>;
+        map = <RC(0,0) RC(0,1) RC(0,2) RC(0,3) RC(0,4) RC(0,5) RC(0,6) RC(0,7) RC(1,0) RC(1,1) RC(1,2) RC(1,3) RC(1,4) RC(1,5) RC(1,6) RC(1,7) RC(2,0) RC(2,1) RC(2,2) RC(2,3) RC(2,4) RC(2,5) RC(2,6) RC(2,7) RC(3,0) RC(3,1) RC(3,2) RC(3,3) RC(3,4) RC(3,5) RC(3,6) RC(3,7) RC(4,0) RC(4,1) RC(4,2) RC(4,3) RC(4,4) RC(4,5) RC(4,6) RC(4,7) RC(5,0) RC(5,1) RC(5,2) RC(5,3) RC(5,4) RC(5,5) RC(5,6) RC(5,7) RC(6,0) RC(6,1) RC(6,2) RC(6,3) RC(6,4) RC(6,5) RC(6,6) RC(6,7) RC(7,0) RC(7,1) RC(7,2) RC(7,3) RC(7,4) RC(7,5) RC(7,6) RC(7,7)>;
+    };
+
+    test_layout: test_layout {
+        compatible = "zmk,physical-layout";
+        display-name = "Test 8x8";
+        transform = <&test_transform>;
+        keys = <&key_physical_attrs 100 100 0 0 0 0 0>, <&key_physical_attrs 100 100 100 0 0 0 0>, <&key_physical_attrs 100 100 200 0 0 0 0>, <&key_physical_attrs 100 100 300 0 0 0 0>, <&key_physical_attrs 100 100 400 0 0 0 0>, <&key_physical_attrs 100 100 500 0 0 0 0>, <&key_physical_attrs 100 100 600 0 0 0 0>, <&key_physical_attrs 100 100 700 0 0 0 0>, <&key_physical_attrs 100 100 0 100 0 0 0>, <&key_physical_attrs 100 100 100 100 0 0 0>, <&key_physical_attrs 100 100 200 100 0 0 0>, <&key_physical_attrs 100 100 300 100 0 0 0>, <&key_physical_attrs 100 100 400 100 0 0 0>, <&key_physical_attrs 100 100 500 100 0 0 0>, <&key_physical_attrs 100 100 600 100 0 0 0>, <&key_physical_attrs 100 100 700 100 0 0 0>, <&key_physical_attrs 100 100 0 200 0 0 0>, <&key_physical_attrs 100 100 100 200 0 0 0>, <&key_physical_attrs 100 100 200 200 0 0 0>, <&key_physical_attrs 100 100 300 200 0 0 0>, <&key_physical_attrs 100 100 400 200 0 0 0>, <&key_physical_attrs 100 100 500 200 0 0 0>, <&key_physical_attrs 100 100 600 200 0 0 0>, <&key_physical_attrs 100 100 700 200 0 0 0>, <&key_physical_attrs 100 100 0 300 0 0 0>, <&key_physical_attrs 100 100 100 300 0 0 0>, <&key_physical_attrs 100 100 200 300 0 0 0>, <&key_physical_attrs 100 100 300 300 0 0 0>, <&key_physical_attrs 100 100 400 300 0 0 0>, <&key_physical_attrs 100 100 500 300 0 0 0>, <&key_physical_attrs 100 100 600 300 0 0 0>, <&key_physical_attrs 100 100 700 300 0 0 0>, <&key_physical_attrs 100 100 0 400 0 0 0>, <&key_physical_attrs 100 100 100 400 0 0 0>, <&key_physical_attrs 100 100 200 400 0 0 0>, <&key_physical_attrs 100 100 300 400 0 0 0>, <&key_physical_attrs 100 100 400 400 0 0 0>, <&key_physical_attrs 100 100 500 400 0 0 0>, <&key_physical_attrs 100 100 600 400 0 0 0>, <&key_physical_attrs 100 100 700 400 0 0 0>, <&key_physical_attrs 100 100 0 500 0 0 0>, <&key_physical_attrs 100 100 100 500 0 0 0>, <&key_physical_attrs 100 100 200 500 0 0 0>, <&key_physical_attrs 100 100 300 500 0 0 0>, <&key_physical_attrs 100 100 400 500 0 0 0>, <&key_physical_attrs 100 100 500 500 0 0 0>, <&key_physical_attrs 100 100 600 500 0 0 0>, <&key_physical_attrs 100 100 700 500 0 0 0>, <&key_physical_attrs 100 100 0 600 0 0 0>, <&key_physical_attrs 100 100 100 600 0 0 0>, <&key_physical_attrs 100 100 200 600 0 0 0>, <&key_physical_attrs 100 100 300 600 0 0 0>, <&key_physical_attrs 100 100 400 600 0 0 0>, <&key_physical_attrs 100 100 500 600 0 0 0>, <&key_physical_attrs 100 100 600 600 0 0 0>, <&key_physical_attrs 100 100 700 600 0 0 0>, <&key_physical_attrs 100 100 0 700 0 0 0>, <&key_physical_attrs 100 100 100 700 0 0 0>, <&key_physical_attrs 100 100 200 700 0 0 0>, <&key_physical_attrs 100 100 300 700 0 0 0>, <&key_physical_attrs 100 100 400 700 0 0 0>, <&key_physical_attrs 100 100 500 700 0 0 0>, <&key_physical_attrs 100 100 600 700 0 0 0>, <&key_physical_attrs 100 100 700 700 0 0 0>;
+    };
+    behaviors {
+        conic_test: conic_test {
+            compatible = "conic,behavior-test-table";
+            #binding-cells = <1>;
+        };
+        /* table 3 #2 (the AIM / boost hold-tap's entry) with &kp on both sides. The devicetree
+         * values differ from the board default on purpose (balanced 400): the record shows the
+         * table's hold-preferred 200 (conic/zmk/gen/board_defaults_data.c) is what runs. */
+        ht2: ht2 {
+            compatible = "conic,behavior-hold-tap";
+            #binding-cells = <2>;
+            conic-hold-tap = <2>;
+            flavor = "balanced";
+            tapping-term-ms = <400>;
+            bindings = <&kp>, <&kp>;
+        };
+    };
+
+    keymap {
+        compatible = "zmk,keymap";
+
+        layer_0 {
+            bindings = <
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &kp Q                  &kp W                  &none                  &none                  &none                  &kp A                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &conic_test 20         &conic_test 21         &conic_test 22         &conic_test 23         &conic_test 24         &conic_test 25         &conic_test 28         &conic_test 29
+                &conic_test 30         &conic_test 31         &conic_test 32         &conic_test 33         &conic_test 34         &conic_test 35         &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+            >;
+        };
+
+    };
+};
+
+&kscan {
+    rows = <8>;
+    columns = <8>;
+    events = <
+        ZMK_MOCK_PRESS(7,7,1000)
+        ZMK_MOCK_RELEASE(7,7,300)
+        ZMK_MOCK_PRESS(5,0,30)
+        ZMK_MOCK_RELEASE(5,0,300)
+        ZMK_MOCK_PRESS(1,5,30)
+        ZMK_MOCK_RELEASE(1,5,300)
+        ZMK_MOCK_PRESS(5,6,30)
+        ZMK_MOCK_RELEASE(5,6,300)
+        ZMK_MOCK_PRESS(5,0,30)
+        ZMK_MOCK_RELEASE(5,0,500)
+        ZMK_MOCK_PRESS(7,7,500)
+        ZMK_MOCK_RELEASE(7,7,500)
+    >;
+};
