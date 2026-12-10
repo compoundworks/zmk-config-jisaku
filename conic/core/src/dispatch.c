@@ -36,7 +36,8 @@ size_t conic_status_encode(conic_core *c, uint8_t *o) {
     uint8_t top = conic_layers_top_down(c, ls, ids) ? ids[0] : 0; /* 並び順で一番上の効いているレイヤーの id */
     uint16_t unsaved = conic_unsaved_count(c);
     uint8_t flags = (uint8_t)((unsaved ? 1 : 0) | (ds.usb_connected ? 2 : 0) | (ds.ble_connected ? 4 : 0) |
-                              (ds.left_connected ? 8 : 0) | ((c->hal && (c->hal->caps & CONIC_CAP_SIMULATOR)) ? 16 : 0));
+                              (ds.left_connected ? 8 : 0) | ((c->hal && (c->hal->caps & CONIC_CAP_SIMULATOR)) ? 16 : 0) |
+                              (conic_is_locked(c) ? 32 : 0) | (c->load_dropped ? 64 : 0));
     o[0] = flags;
     o[1] = top;
     conic_put_u32(o + 2, ls);
@@ -64,6 +65,7 @@ static int op_hello(conic_core *c, const conic_packet *p, size_t *n) {
     if (c->hal && c->hal->km_get) caps |= CONIC_CAP_KEYMAP;
     if (c->hal && c->hal->layer_add) caps |= CONIC_CAP_LAYER_EDIT;
     if (c->hal && c->hal->bt_select) caps |= CONIC_CAP_BLUETOOTH;
+    if (c->hal && c->hal->is_unlocked) caps |= CONIC_CAP_LOCKING;
     conic_put_u32(o + 9, caps);
     conic_put_u16(o + 13, CONIC_PARAM_COUNT);
     o[15] = CONIC_TABLE_COUNT;
@@ -73,7 +75,16 @@ static int op_hello(conic_core *c, const conic_packet *p, size_t *n) {
     conic_put_u16(o + 18, (uint16_t)(bc < 0 ? 0 : bc));
     conic_put_u16(o + 20, CONIC_MAX_PAYLOAD);
     memset(o + 22, 0, 8);
-    if (c->hal && c->hal->device_uid && c->hal->device_uid(c->hal->ctx, o + 22) < 0) memset(o + 22, 0, 8);
+    uint8_t raw[8] = {0};
+    if (c->hal && c->hal->device_uid && c->hal->device_uid(c->hal->ctx, raw) >= 0) {
+        /* 生の番号（チップの番号）をそのまま出さず、FNV-1a 64 で混ぜる。キーボードごとに違い、毎回同じ */
+        uint64_t h = 0xCBF29CE484222325ull;
+        for (int i = 0; i < 8; i++) {
+            h ^= raw[i];
+            h *= 0x100000001B3ull;
+        }
+        for (int i = 0; i < 8; i++) o[22 + i] = (uint8_t)(h >> (8 * i));
+    }
     *n = 30;
     return CONIC_ST_OK;
 }
@@ -164,7 +175,9 @@ static int op_param_set(conic_core *c, const conic_packet *p, size_t *n) {
         const uint8_t *q = p->payload + 1 + 6 * i;
         uint16_t id = conic_get_u16(q);
         int32_t v = (int32_t)conic_get_u32(q + 2);
-        int st = conic_param_set(c, id, v);
+        int st = (id == CONIC_PID_SYSTEM_SECURITY_LOCK && conic_is_locked(c) && v != conic_param(c, id))
+                     ? CONIC_ST_LOCKED /* ロック中はロックを切れない */
+                     : conic_param_set(c, id, v);
         if (st && !first_err) first_err = st;
         int idx = conic_param_index(id);
         conic_put_u16(o + pos, id);
@@ -207,6 +220,14 @@ static int op_param_reset(conic_core *c, const conic_packet *p, size_t *n) {
 static int op_save(conic_core *c, const conic_packet *p, size_t *n) {
     if (p->len) return CONIC_ST_BAD_ARGS;
     uint16_t w = 0;
+    uint32_t t = now(c);
+    if (c->saved_once && t - c->last_save_t < CONIC_SAVE_MIN_INTERVAL_MS) { /* 早すぎる SAVE は書かない */
+        conic_put_u16(c->resp, 0);
+        *n = 2;
+        return CONIC_ST_BUSY;
+    }
+    c->saved_once = true;
+    c->last_save_t = t;
     int st = conic_save(c, &w);
     conic_put_u16(c->resp, w);
     *n = 2;
@@ -216,7 +237,11 @@ static int op_save(conic_core *c, const conic_packet *p, size_t *n) {
 static int op_discard(conic_core *c, const conic_packet *p, size_t *n) {
     if (p->len) return CONIC_ST_BAD_ARGS;
     uint16_t r = 0;
+    bool locked = conic_is_locked(c);
     int st = conic_discard(c, &r);
+    /* ロック中に DISCARD でロックが切れる（保存してある値が 0）のを防ぐ: 今の 1 を残す（保存していない変更になる） */
+    if (locked && conic_param(c, CONIC_PID_SYSTEM_SECURITY_LOCK) == 0)
+        conic_param_set(c, CONIC_PID_SYSTEM_SECURITY_LOCK, 1);
     conic_put_u16(c->resp, r);
     *n = 2;
     return st;
@@ -274,7 +299,7 @@ static int op_km_behaviors(conic_core *c, const conic_packet *p, size_t *n) {
         int rc = c->hal->behavior_info(c->hal->ctx, i, &bi);
         if (rc < 0) return conic_hal_status(rc);
         size_t len = bi.name ? strlen(bi.name) : 0;
-        if (len > 255) len = 255;
+        if (len > CONIC_MAX_PAYLOAD - 7) len = CONIC_MAX_PAYLOAD - 7; /* 1件は必ず入る（進まない返事を返さない） */
         if (pos + 4 + len > CONIC_MAX_PAYLOAD) break;
         conic_put_u16(o + pos, bi.id);
         o[pos + 2] = bi.param_count;
@@ -321,11 +346,27 @@ static int op_km_set(conic_core *c, const conic_packet *p, size_t *n) {
     for (uint8_t i = 0; i < cnt; i++) {
         conic_binding b = conic_read_binding(p->payload + 3 + 10 * i);
         if (b.behavior != CONIC_BEHAVIOR_NONE && !conic_behavior_exists(c, b.behavior)) return CONIC_ST_OUT_OF_RANGE;
+        int vs = conic_binding_check_hal(c, &b);
+        if (vs) return vs;
+    }
+    /* 前の割り当てを返事の置き場（KM_SET の返事は空なので使える・10 バイト × 24 = 240）に写しておき、
+     * 途中で HAL が失敗したら、この依頼で書いた分を元に戻す */
+    bool can_undo = c->hal->km_get != NULL;
+    for (uint8_t i = 0; i < cnt && can_undo; i++) {
+        conic_binding old;
+        if (c->hal->km_get(c->hal->ctx, layer, (uint8_t)(start + i), &old) < 0) can_undo = false;
+        else conic_write_binding(c->resp + 10 * i, &old);
     }
     for (uint8_t i = 0; i < cnt; i++) {
         conic_binding b = conic_read_binding(p->payload + 3 + 10 * i);
         int rc = c->hal->km_set(c->hal->ctx, layer, (uint8_t)(start + i), &b);
-        if (rc < 0) return conic_hal_status(rc);
+        if (rc < 0) {
+            for (uint8_t k = 0; k < i && can_undo; k++) {
+                conic_binding old = conic_read_binding(c->resp + 10 * k);
+                c->hal->km_set(c->hal->ctx, layer, (uint8_t)(start + k), &old);
+            }
+            return conic_hal_status(rc);
+        }
     }
     return CONIC_ST_OK;
 }
@@ -514,8 +555,10 @@ static int op_telemetry_set(conic_core *c, const conic_packet *p, size_t *n) {
     uint16_t iv = conic_get_u16(p->payload + 4);
     if (mask & ~0x3Fu) return CONIC_ST_OUT_OF_RANGE;
     if (iv < 16) iv = 16;
+    if (conic_is_locked(c)) mask &= ~(uint32_t)CONIC_TELEM_KEY; /* ロック中は押したキーの位置を送らない */
     c->telem_mask = mask;
     c->telem_interval = iv;
+    c->telem_set_t = now(c);
     c->status_valid = false;
     conic_put_u32(c->resp, mask);
     conic_put_u16(c->resp + 4, iv);
@@ -564,7 +607,8 @@ static int op_bt_info(conic_core *c, const conic_packet *p, size_t *n) {
         uint8_t *q = o + 2 + 8 * i;
         q[0] = bi.connected;
         q[1] = bi.bonded;
-        memcpy(q + 2, bi.addr, 6);
+        if (conic_is_locked(c)) memset(q + 2, 0, 6); /* ロック中は番地を出さない */
+        else memcpy(q + 2, bi.addr, 6);
     }
     *n = 2 + 8 * CONIC_BT_PROFILES;
     return CONIC_ST_OK;
@@ -621,6 +665,30 @@ static const struct {
 
 void conic_forget_last_request(conic_core *c) { c->last_req.valid = false; }
 
+bool conic_lock_in_use(const conic_core *c) {
+    return c->hal && c->hal->is_unlocked && conic_param(c, CONIC_PID_SYSTEM_SECURITY_LOCK) != 0;
+}
+
+bool conic_is_locked(const conic_core *c) { return conic_lock_in_use(c) && !c->hal->is_unlocked(c->hal->ctx); }
+
+void conic_link_closed(conic_core *c) {
+    conic_frame_reader_init(&c->reader);
+    conic_forget_last_request(c); /* 送り直しの覚えもここで消す */
+    c->telem_mask = 0;
+}
+
+void conic_on_lock_changed(conic_core *c) {
+    if (conic_is_locked(c)) c->telem_mask &= ~(uint32_t)CONIC_TELEM_KEY;
+    conic_status_poll(c);
+}
+
+int conic_binding_check_hal(const conic_core *c, const conic_binding *b) {
+    if (!c->hal || !c->hal->binding_validate || b->behavior == CONIC_BEHAVIOR_NONE) return CONIC_ST_OK;
+    int rc = c->hal->binding_validate(c->hal->ctx, b);
+    if (rc == 0) return CONIC_ST_OK;
+    return rc < 0 ? conic_hal_status(rc) : CONIC_ST_OUT_OF_RANGE;
+}
+
 void conic_handle_packet(conic_core *c, const conic_packet *p) {
     if (p->kind != CONIC_KIND_REQUEST || !c->hal) return;
     if (p->len > CONIC_MAX_PAYLOAD) {
@@ -630,7 +698,10 @@ void conic_handle_packet(conic_core *c, const conic_packet *p) {
     /* 送り直し: 直前と同じ seq・op・中身なら実行せず、前の返事（resp に残っている）を送り直す。
      * seq 0 は見ない。HELLO はいつも実行し、覚えを消す（つなぎ直した直後の偶然の一致を避ける） */
     uint16_t crc = conic_crc16(p->payload, p->len);
-    if (p->op == CONIC_OP_HELLO) conic_forget_last_request(c);
+    if (p->op == CONIC_OP_HELLO) {
+        conic_forget_last_request(c);
+        c->telem_mask = 0; /* つなぎ直した相手に前の知らせを流し続けない */
+    }
     if (p->seq != 0 && c->last_req.valid && c->last_req.seq == p->seq && c->last_req.op == p->op &&
         c->last_req.req_crc == crc) {
         conic_send(c, CONIC_KIND_RESPONSE, p->seq, p->op, c->last_req.status, c->resp, c->last_req.resp_len);
@@ -638,10 +709,16 @@ void conic_handle_packet(conic_core *c, const conic_packet *p) {
     }
     size_t n = 0;
     int st = CONIC_ST_UNKNOWN_OP;
-    for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
-        if (ops[i].op == p->op) {
-            st = ops[i].fn(c, p, &n);
-            break;
+    bool locked = conic_is_locked(c);
+    if (!locked && conic_lock_in_use(c) && c->hal->lock_touch) c->hal->lock_touch(c->hal->ctx);
+    if (locked && conic_op_needs_unlock(p->op)) {
+        st = CONIC_ST_LOCKED; /* 実行しない */
+    } else {
+        for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+            if (ops[i].op == p->op) {
+                st = ops[i].fn(c, p, &n);
+                break;
+            }
         }
     }
     /* 失敗した時は payload を付けない。ただし PARAM_SET・PARAM_GET のように項目ごとの結果がある物は付ける */

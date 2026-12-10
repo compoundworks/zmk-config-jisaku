@@ -533,6 +533,7 @@ void conic_tick(conic_core *c, uint32_t t, conic_tick_out *out) {
         int64_t n = (int64_t)P(dev, CONIC_PITEM_POINTER_SCROLL_COUNTS) * Q8;
         if (!P(dev, CONIC_PITEM_POINTER_INERTIA) || s->mode != CONIC_POINTER_MODE_SCROLL) {
             s->inertia_active = false;
+            s->vel_x = s->vel_y = 0;
             continue;
         }
         if (!s->inertia_active && s->has_last && t - s->last_t >= 50 && t - s->last_t < 150 &&
@@ -544,7 +545,11 @@ void conic_tick(conic_core *c, uint32_t t, conic_tick_out *out) {
                 else s->vel_x = 0;
             }
         }
-        if (!s->inertia_active) continue;
+        if (!s->inertia_active) {
+            /* 慣性が始まらなかった（止めてから 150ms 過ぎ）: 速さを捨てる（捨てないと 10ms の tick が止まらない） */
+            if (!s->has_last || t - s->last_t >= 150) s->vel_x = s->vel_y = 0;
+            continue;
+        }
         int32_t glide = P(dev, CONIC_PITEM_POINTER_INERTIA_GLIDE);
         while (t - s->inertia_t >= 10) {
             s->inertia_t += 10;
@@ -562,8 +567,14 @@ void conic_tick(conic_core *c, uint32_t t, conic_tick_out *out) {
     }
     conic_automouse_tick(c, t);
     conic_telem_tick(c, t);
-    conic_status_poll(c);
+    /* 状態の知らせ: 命令とレイヤーの変化の後は別に見るので、tick では電池などのために 1 秒ごとだけ */
+    if ((c->telem_mask & CONIC_TELEM_STATUS) && t - c->status_poll_t >= CONIC_STATUS_POLL_MS) {
+        c->status_poll_t = t;
+        conic_status_poll(c);
+    }
 }
+
+void conic_stick_keys_forget(conic_core *c) { c->ptr[CONIC_DEV_STICK].stick_dir = CONIC_DIR_NONE; }
 
 uint32_t conic_next_tick_ms(const conic_core *c) {
     for (int d = 0; d < CONIC_POINTER_DEVICES; d++) {
@@ -573,6 +584,13 @@ uint32_t conic_next_tick_ms(const conic_core *c) {
             return 10;
     }
     if (c->am[0].active || c->am[1].active) return 10;
-    if (c->telem_mask) return c->telem_interval;
-    return 0;
+    if (!c->telem_mask) return 0; /* 何も触っていなければ起こさない */
+    /* 知らせ: 溜まっている物がある時だけ間ごとに。ほかは期限の時刻と、状態の知らせの 1 秒ごとだけ */
+    uint32_t next = CONIC_TELEMETRY_LEASE_MS - (c->now - c->telem_set_t);
+    if (c->now - c->telem_set_t >= CONIC_TELEMETRY_LEASE_MS) next = 1;
+    bool pending = c->telem_stick.pending;
+    for (int d = 0; d < CONIC_POINTER_DEVICES; d++) pending |= c->telem_in[d].samples != 0;
+    if (pending && c->telem_interval < next) next = c->telem_interval;
+    if ((c->telem_mask & CONIC_TELEM_STATUS) && CONIC_STATUS_POLL_MS < next) next = CONIC_STATUS_POLL_MS;
+    return next ? next : 1;
 }

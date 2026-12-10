@@ -24,6 +24,8 @@ interface SimExports {
   conic_sim_encoder(enc: number, steps: number): number;
   conic_sim_layer(layer: number, on: number): void;
   conic_sim_layer_state(): number;
+  conic_sim_set_locked(locked: number): void;
+  conic_sim_locked(): number;
   conic_sim_last_out(dev: number): number;
   conic_sim_storage_export(): number;
   conic_sim_storage_import(len: number): number;
@@ -127,6 +129,9 @@ export class ConicSim implements Transport {
   }
   layer(layer: number, on: boolean): void { this.x.conic_sim_layer(layer, on ? 1 : 0); this.pump(); }
   layerState(): number { return this.x.conic_sim_layer_state() >>> 0; }
+  /** ロックを閉じる・外す（テストと画面の撮影のため。実機ではキーボードの上の決まったキー） */
+  setLocked(locked: boolean): void { this.x.conic_sim_set_locked(locked ? 1 : 0); this.pump(); }
+  locked(): boolean { return this.x.conic_sim_locked() !== 0; }
 
   lastOut(dev: number): PointingOut {
     const n = this.x.conic_sim_last_out(dev);

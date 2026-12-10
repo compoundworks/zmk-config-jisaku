@@ -30,6 +30,8 @@ EXPORT(conic_sim_encoder) uint32_t w_encoder(uint32_t enc, int32_t steps) {
 }
 EXPORT(conic_sim_layer) void w_layer(uint32_t layer, uint32_t on) { conic_sim_layer(&sim, (uint8_t)layer, on != 0); }
 EXPORT(conic_sim_layer_state) uint32_t w_layer_state(void) { return sim.layer_state | 1u; }
+EXPORT(conic_sim_set_locked) void w_set_locked(uint32_t locked) { conic_sim_set_locked(&sim, locked != 0); }
+EXPORT(conic_sim_locked) uint32_t w_locked(void) { return sim.locked ? 1u : 0u; }
 /* 最後のポインティングの結果を置き場へ（mode u8, dx i16, dy i16, wheel i16, hwheel i16）。長さを返す */
 EXPORT(conic_sim_last_out) uint32_t w_last_out(uint32_t dev) {
     if (dev >= CONIC_POINTER_DEVICES) return 0;

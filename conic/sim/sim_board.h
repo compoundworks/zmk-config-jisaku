@@ -70,6 +70,9 @@ typedef struct {
     uint8_t key_class[CONIC_KEY_COUNT];
     conic_pointing_out last_out[CONIC_POINTER_DEVICES];
     conic_tick_out last_tick;
+    bool locked;              /* ロック中か（始めは外れている） */
+    uint32_t lock_touches;    /* lock_touch が呼ばれた数 */
+    int16_t km_set_fail_in;   /* テスト用: 0 でなければ、この回数目の km_set で失敗する */
 } conic_sim;
 
 /* 初め（保存は空・既定の値） */
@@ -91,6 +94,8 @@ void conic_sim_stick(conic_sim *s, int16_t x, int16_t y);
 conic_encoder_out conic_sim_encoder(conic_sim *s, uint8_t encoder, int8_t steps);
 /* layer はレイヤーの id */
 void conic_sim_layer(conic_sim *s, uint8_t layer, bool on);
+/* ロックを閉じる・外す（テストと画面の撮影のため。実機ではキーボードの上の決まったキー） */
+void conic_sim_set_locked(conic_sim *s, bool locked);
 
 /* 保存の中身の書き出しと読み込み（"CNS1" + 件数 u16 + {key u32, len u16, data}） */
 size_t conic_sim_storage_export(const conic_sim *s, uint8_t *out, size_t cap);

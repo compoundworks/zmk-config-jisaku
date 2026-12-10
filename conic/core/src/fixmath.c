@@ -107,4 +107,3 @@ int32_t conic_pow_permille(int32_t n, int32_t e) {
     return r > 1000 ? 1000 : r;
 }
 
-int64_t conic_div_trunc(int64_t a, int64_t b) { return a / b; /* C の割り算は 0 に向けて切る */ }

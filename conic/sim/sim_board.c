@@ -81,6 +81,7 @@ static int km_set(void *ctx, uint8_t layer, uint8_t pos, const conic_binding *b)
     conic_sim *s = S(ctx);
     if (index_of(&s->km, layer) < 0) return -CONIC_ST_NOT_FOUND;
     if (pos >= CONIC_KEY_COUNT) return -CONIC_ST_OUT_OF_RANGE;
+    if (s->km_set_fail_in > 0 && --s->km_set_fail_in == 0) return -CONIC_ST_STORAGE;
     s->km.km[layer][pos] = *b;
     s->km_dirty = true;
     return 0;
@@ -314,6 +315,21 @@ static void tx(void *ctx, const uint8_t *data, size_t len) {
 
 static uint32_t now_ms(void *ctx) { return S(ctx)->now; }
 
+/* ロック（始めは外れている。conic_sim_set_locked で切り替える） */
+static bool is_unlocked(void *ctx) { return !S(ctx)->locked; }
+static void lock_touch(void *ctx) { S(ctx)->lock_touches++; }
+
+/* binding の検査（ZMK の behavior の引数の検査のまね）: 引数の無い behavior に引数を付けたら拒む */
+static int binding_validate(void *ctx, const conic_binding *b) {
+    (void)ctx;
+    for (int i = 0; i < CONIC_SIM_BEHAVIOR_COUNT; i++) {
+        if (conic_sim_behaviors[i].id != b->behavior) continue;
+        if (conic_sim_behaviors[i].param_count == 0 && (b->param1 || b->param2)) return -CONIC_ST_OUT_OF_RANGE;
+        return 0;
+    }
+    return -CONIC_ST_NOT_FOUND;
+}
+
 /* 機器ごとの番号（練習の相手は "CONICSIM" で決まり） */
 static int device_uid(void *ctx, uint8_t out[8]) {
     (void)ctx;
@@ -332,6 +348,9 @@ static void setup_hal(conic_sim *s) {
     h->tx = tx;
     h->now_ms = now_ms;
     h->device_uid = device_uid;
+    h->is_unlocked = is_unlocked;
+    h->lock_touch = lock_touch;
+    h->binding_validate = binding_validate;
     h->storage_read = st_read;
     h->storage_write = st_write;
     h->storage_delete = st_delete;
@@ -435,6 +454,11 @@ void conic_sim_stick(conic_sim *s, int16_t x, int16_t y) {
 
 conic_encoder_out conic_sim_encoder(conic_sim *s, uint8_t encoder, int8_t steps) {
     return conic_encoder_input(&s->core, encoder, steps, s->now);
+}
+
+void conic_sim_set_locked(conic_sim *s, bool locked) {
+    s->locked = locked;
+    conic_on_lock_changed(&s->core);
 }
 
 void conic_sim_layer(conic_sim *s, uint8_t layer, bool on) {

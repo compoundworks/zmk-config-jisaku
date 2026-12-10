@@ -68,6 +68,8 @@ typedef struct {
 #define CONIC_STORAGE_KEY_PARAM(id) (0x01000000u | (uint32_t)(id))
 #define CONIC_STORAGE_KEY_TABLE(table, index) (0x02000000u | ((uint32_t)(table) << 16) | (uint32_t)(index))
 #define CONIC_STORAGE_KEY_KIND(key) ((key) >> 24)
+/* 保存の形の版（中身 = CONIC_STORAGE_VERSION の u16）。ZMK の settings では "conic/ver" にする */
+#define CONIC_STORAGE_KEY_VERSION 0x04000000u
 
 /* ---------------------------------------------------------------- HAL（ZMK につなぐ人が実装する） */
 
@@ -122,6 +124,12 @@ typedef struct conic_hal {
     /* ここから下は後から足した物（並びの最後に足す） */
     /* 機器ごとの番号 8 バイト（nRF52840 なら FICR の DEVICEID）。HELLO で答える。NULL なら全部 0 */
     int (*device_uid)(void *ctx, uint8_t out[8]);
+
+    /* ロック（キーボードの上で人がロックを外した事を確かめる歯止め。ZMK Studio の &studio_unlock と同じ物）。
+     * どれも NULL なら「いつも外れている」「何もしない」「検査なし」 */
+    bool (*is_unlocked)(void *ctx);                             /* ロックが外れているか */
+    void (*lock_touch)(void *ctx);                              /* 外れている間に命令を受けるたびに呼ぶ（自動で閉じるまでを延ばす） */
+    int (*binding_validate)(void *ctx, const conic_binding *b); /* 0 = よい。表と KM_SET の binding を通す */
 } conic_hal;
 
 /* HAL の関数が返す負の値は -CONIC_ST_*（例: -CONIC_ST_PERIPHERAL_UNREACHABLE）。それ以外の負は INTERNAL にする。 */
@@ -221,6 +229,7 @@ typedef struct {
 typedef void (*conic_param_listener)(void *ctx, uint16_t id, int32_t value);
 
 #define CONIC_MAX_LISTENERS 4
+#define CONIC_STATUS_POLL_MS 1000 /* 状態の知らせを tick で見る間（電池など、命令の外で変わる物のため） */
 #ifndef CONIC_BEHAVIOR_CACHE
 #define CONIC_BEHAVIOR_CACHE 64
 #endif
@@ -274,6 +283,16 @@ typedef struct conic_core {
     uint16_t behavior_ids[CONIC_BEHAVIOR_CACHE];
     uint8_t behavior_id_count;
     bool behavior_ids_valid;
+    /* 名前で引いた behavior の id（無ければ CONIC_BEHAVIOR_NONE）: 表の中で同じ仲間を呼ばせないため */
+    uint16_t beh_macro, beh_tap_dance, beh_mod_morph;
+
+    uint32_t telem_set_t;
+    uint32_t status_poll_t; /* tick で最後に状態の知らせを見た時刻 */  /* 最後に TELEMETRY_SET を受けた時刻（CONIC_TELEMETRY_LEASE_MS で止める） */
+    uint32_t last_save_t;  /* 最後に SAVE の命令を受けて書いた時刻 */
+    bool saved_once;
+    bool load_dropped;     /* 起動の時に検査を通らず捨てた保存がある（版が違って全部捨てた時も） */
+    bool storage_version_bad; /* 保存の形の版が違った: 保存を読まない。次の SAVE で古い物を消して版を書く */
+    bool storage_version_written;
 } conic_core;
 
 typedef struct {
@@ -287,7 +306,8 @@ typedef struct {
 void conic_init(conic_core *c, const conic_hal *hal, const conic_board_defaults *board);
 /* hal.storage_read で保存した値を読み直す（conic_init の中でも呼ぶ） */
 void conic_load(conic_core *c);
-/* Zephyr の settings のように「読めた物を渡してくる」形の保存のため: 1件ずつ入れる */
+/* Zephyr の settings のように「読めた物を渡してくる」形の保存のため: 1件ずつ入れる。
+ * CONIC_STORAGE_KEY_VERSION も渡す（どの順でもよい: 版が違えば、それまでに入れた物も既定に戻し、後の物は捨てる） */
 bool conic_storage_put(conic_core *c, uint32_t key, const uint8_t *data, size_t len);
 
 void conic_rx(conic_core *c, const uint8_t *data, size_t len);
@@ -295,6 +315,12 @@ void conic_rx(conic_core *c, const uint8_t *data, size_t len);
 void conic_handle_packet(conic_core *c, const conic_packet *p);
 /* 直前の頼みの覚えを消す（通信路をつなぎ直した時に、ZMK につなぐ人が呼ぶ。HELLO でも消える） */
 void conic_forget_last_request(conic_core *c);
+/* ポートが閉じた（DTR が落ちた）時に ZMK につなぐ人が呼ぶ: 読みかけの枠・送り直しの覚え・知らせの印を全部消す */
+void conic_link_closed(conic_core *c);
+/* ロックの状態が変わった時に ZMK につなぐ人が呼ぶ（閉じたら KEY の知らせを止め、EV_STATUS を出す） */
+void conic_on_lock_changed(conic_core *c);
+/* 今ロック中か（security_lock が 0、または HAL に is_unlocked が無ければ、いつも false） */
+bool conic_is_locked(const conic_core *c);
 
 /* ---------------------------------------------------------------- パラメーター */
 
@@ -376,6 +402,9 @@ void conic_tick(conic_core *c, uint32_t t_ms, conic_tick_out *out);
 /* 次に conic_tick を呼んでほしい時刻までの ms（0 = 急がない） */
 uint32_t conic_next_tick_ms(const conic_core *c);
 bool conic_automouse_active(const conic_core *c, uint8_t dev);
+/* スティックのキー入力の向きを忘れる（ZMK につなぐ人が、レイヤーの変わり目などで押しているキーを離した後に呼ぶ。
+ * 次に倒した時に押し直す） */
+void conic_stick_keys_forget(conic_core *c);
 
 /* ---------------------------------------------------------------- 知らせ */
 

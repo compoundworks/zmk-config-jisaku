@@ -107,6 +107,11 @@ void conic_log(conic_core *c, uint8_t level, const char *text) {
 }
 
 void conic_telem_tick(conic_core *c, uint32_t t) {
+    /* 期限: TELEMETRY_SET を受けてから CONIC_TELEMETRY_LEASE_MS たったら止める（アプリは 20 秒ごとに送り直す） */
+    if (c->telem_mask && t - c->telem_set_t >= CONIC_TELEMETRY_LEASE_MS) {
+        c->telem_mask = 0;
+        return;
+    }
     for (uint8_t d = 0; d < CONIC_POINTER_DEVICES; d++) {
         conic_telem_agg *a = &c->telem_in[d];
         if (a->samples && t - a->last_emit >= c->telem_interval) flush_input(c, d, t);

@@ -57,7 +57,14 @@ eq(hello.schema_hash, SCHEMA_HASH, 'HELLO の定義のハッシュが TypeScript
 eq(hello.param_count, PARAMS.length, 'パラメーターの数');
 eq(hello.table_count, TABLES.length, '表の数');
 eq(hello.key_count, 62, 'キーの数');
-eq(new TextDecoder().decode(hello.device_uid as Uint8Array), 'CONICSIM', '機器ごとの番号（8 バイト）');
+{
+  // 機器ごとの番号: 生の "CONICSIM" を FNV-1a 64 で混ぜた物（生の番号は出さない・毎回同じ）
+  let h = 0xCBF29CE484222325n;
+  for (const ch of new TextEncoder().encode('CONICSIM')) h = ((h ^ BigInt(ch)) * 0x100000001B3n) & 0xFFFFFFFFFFFFFFFFn;
+  const want = Array.from({ length: 8 }, (_, i) => Number((h >> BigInt(8 * i)) & 0xFFn));
+  eq(Array.from(hello.device_uid as Uint8Array), want, '機器ごとの番号（8 バイト・混ぜた物）');
+  eq(Array.from(c.must('HELLO').device_uid as Uint8Array), want, '機器ごとの番号は毎回同じ');
+}
 const status = c.must('STATUS_GET');
 const firstBehaviors = c.must('KM_BEHAVIORS', { start: 0 }).items as { id: number; name: string }[];
 const kpId = firstBehaviors.find((b) => b.name === 'key_press')!.id;
@@ -249,6 +256,20 @@ eq([evKey.position, evKey.pressed, evKey.key_class], [25, 1, 2], 'EV_KEY（Shift
 ok(c2.sim.layerState() & (1 << 7), 'オートマウスレイヤーに入った');
 c2.sim.advance(800);
 ok(!(c2.sim.layerState() & (1 << 7)), '700ms で戻った');
+
+// ---- ロック
+{
+  ok((c.must('HELLO').capabilities as number) & (1 << 11), 'HELLO の機能に LOCKING');
+  const name = new TextEncoder().encode('x');
+  c.sim.setLocked(true);
+  ok(c.sim.locked(), '練習の相手がロック中');
+  ok((c.must('STATUS_GET').flags as number) & 32, 'STATUS の LOCKED の印');
+  eq(c.call('KM_LAYER_ADD', { name }).status, Status.LOCKED, 'ロック中の KM_LAYER_ADD は LOCKED');
+  eq(c.call('TABLE_RESET', { table: 1, index: 0 }).status, Status.LOCKED, 'ロック中の TABLE_RESET は LOCKED');
+  eq(c.call('STATUS_GET').status, Status.OK, 'ロック中も読む命令は通る');
+  c.sim.setLocked(false);
+  eq(c.call('TABLE_RESET', { table: 1, index: 0 }).status, Status.OK, '外すと通る');
+}
 
 // ---- 知らない命令・壊れた枠
 eq(c.call('HELLO').status, Status.OK, '前置き');

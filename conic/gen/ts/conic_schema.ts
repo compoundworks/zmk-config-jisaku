@@ -2,7 +2,7 @@
 /* eslint-disable */
 
 export const PROTOCOL_VERSION = 1;
-export const SCHEMA_HASH = 0x217f8081;
+export const SCHEMA_HASH = 0x9bc08063;
 export const CONST = {
   "MAX_PAYLOAD": 256,
   "KEY_COUNT": 62,
@@ -11,7 +11,11 @@ export const CONST = {
   "ENCODERS": 2,
   "BEHAVIOR_NONE": 65535,
   "MACRO_MAX_STEPS": 20,
+  "STORAGE_VERSION": 1,
   "MACRO_CALL_DEPTH": 2,
+  "MACRO_WAIT_MAX_MS": 10000,
+  "TELEMETRY_LEASE_MS": 60000,
+  "SAVE_MIN_INTERVAL_MS": 2000,
   "COMBO_MAX_KEYS": 8,
   "BT_PROFILES": 5,
 } as const;
@@ -29,6 +33,7 @@ export const Status = {
   "PERIPHERAL_UNREACHABLE": 8,
   "INTERNAL": 9,
   "STORAGE": 10,
+  "LOCKED": 11,
 } as const;
 export const STATUS_LABEL: Record<number, string> = {
   0: "OK",
@@ -42,6 +47,7 @@ export const STATUS_LABEL: Record<number, string> = {
   8: "左手に届かない",
   9: "中のエラー",
   10: "保存のエラー",
+  11: "キーボードのロック中（キーボードの上でロックを外してから）",
 };
 export const Op = {
   "HELLO": 1,
@@ -97,13 +103,14 @@ export const Capability = {
   "ENCODERS": 256,
   "SPLIT": 512,
   "SIMULATOR": 1024,
+  "LOCKING": 2048,
 } as const;
 export const Telemetry = {"STATUS": 1, "INPUT": 2, "KEY": 4, "STICK": 8, "ENCODER": 16, "LOG": 32} as const;
 export const ENUMS = {
   "pointer_mode": [{"value": 0, "name": "CURSOR", "label": "カーソル"}, {"value": 1, "name": "SCROLL", "label": "スクロール"}, {"value": 2, "name": "KEYS", "label": "キー入力"}, {"value": 3, "name": "OFF", "label": "切"}],
   "layer_mode": [{"value": 0, "name": "INHERIT", "label": "普段と同じ"}, {"value": 1, "name": "CURSOR", "label": "カーソル"}, {"value": 2, "name": "SCROLL", "label": "スクロール"}, {"value": 3, "name": "KEYS", "label": "キー入力"}, {"value": 4, "name": "OFF", "label": "切"}],
   "hold_tap_flavor": [{"value": 0, "name": "HOLD_PREFERRED", "label": "hold-preferred"}, {"value": 1, "name": "BALANCED", "label": "balanced"}, {"value": 2, "name": "TAP_PREFERRED", "label": "tap-preferred"}, {"value": 3, "name": "TAP_UNLESS_INTERRUPTED", "label": "tap-unless-interrupted"}],
-  "macro_step": [{"value": 0, "name": "TAP", "label": "押して離す"}, {"value": 1, "name": "PRESS", "label": "押す"}, {"value": 2, "name": "RELEASE", "label": "離す"}, {"value": 3, "name": "WAIT", "label": "待つ（param1 = ms）"}, {"value": 4, "name": "CALL", "label": "別のマクロを呼ぶ（param1 = マクロの番号・behavior は使わない。呼ぶ段は MACRO_CALL_DEPTH まで・輪は拒む）"}],
+  "macro_step": [{"value": 0, "name": "TAP", "label": "押して離す"}, {"value": 1, "name": "PRESS", "label": "押す"}, {"value": 2, "name": "RELEASE", "label": "離す"}, {"value": 3, "name": "WAIT", "label": "待つ（param1 = ms・10000 まで）"}, {"value": 4, "name": "CALL", "label": "別のマクロを呼ぶ（param1 = マクロの番号・behavior は使わない。呼ぶ段は MACRO_CALL_DEPTH まで・輪は拒む）"}],
   "reboot_target": [{"value": 0, "name": "RIGHT", "label": "右手"}, {"value": 1, "name": "LEFT", "label": "左手"}, {"value": 2, "name": "BOTH", "label": "両方"}],
   "reboot_mode": [{"value": 0, "name": "NORMAL", "label": "再起動"}, {"value": 1, "name": "BOOTLOADER", "label": "書き込み待ち"}],
   "output": [{"value": 0, "name": "USB", "label": "USB"}, {"value": 1, "name": "BLE", "label": "Bluetooth"}],
@@ -116,10 +123,10 @@ export const ENUMS = {
 
 export type FieldType = 'u8' | 'i8' | 'u16' | 'i16' | 'u32' | 'i32' | 'binding' | 'struct' | 'str8' | 'bytes' | 'bytes8' | 'list';
 export interface PayloadField { name: string; type: FieldType; count?: 'u8'; len?: number; fields?: PayloadField[]; enum?: string; note?: string; bits?: Record<string, number>; bits_from?: string }
-export interface CommandDef { op: number; name: string; group: string; label: string; event?: boolean; req?: PayloadField[]; resp: PayloadField[]; note?: string }
+export interface CommandDef { op: number; name: string; group: string; label: string; event?: boolean; lock?: boolean; req?: PayloadField[]; resp: PayloadField[]; note?: string }
 export const COMMANDS: CommandDef[] = [
-  {"op": 1, "name": "HELLO", "group": "hello", "label": "あいさつ", "req": [], "resp": [{"name": "protocol_version", "type": "u16"}, {"name": "schema_hash", "type": "u32"}, {"name": "fw_major", "type": "u8"}, {"name": "fw_minor", "type": "u8"}, {"name": "fw_patch", "type": "u8"}, {"name": "capabilities", "type": "u32"}, {"name": "param_count", "type": "u16"}, {"name": "table_count", "type": "u8"}, {"name": "key_count", "type": "u8"}, {"name": "layer_capacity", "type": "u8"}, {"name": "behavior_count", "type": "u16"}, {"name": "max_payload", "type": "u16"}, {"name": "device_uid", "type": "bytes", "len": 8, "note": "機器ごとの番号（HAL の device_uid。無ければ全部 0）"}]},
-  {"op": 2, "name": "STATUS_GET", "group": "hello", "label": "状態", "req": [], "resp": [{"name": "flags", "type": "u8", "bits": {"UNSAVED": 0, "USB": 1, "BLE": 2, "LEFT": 3, "SIMULATOR": 4}}, {"name": "top_layer", "type": "u8", "note": "並び順で一番上の効いているレイヤーの id"}, {"name": "layer_state", "type": "u32", "note": "ビットの位置 = レイヤーの id"}, {"name": "output", "type": "u8"}, {"name": "bt_profile", "type": "u8"}, {"name": "battery_right", "type": "u8"}, {"name": "battery_left", "type": "u8"}, {"name": "unsaved_count", "type": "u16"}, {"name": "uptime_ms", "type": "u32"}]},
+  {"op": 1, "name": "HELLO", "group": "hello", "label": "あいさつ", "req": [], "resp": [{"name": "protocol_version", "type": "u16"}, {"name": "schema_hash", "type": "u32"}, {"name": "fw_major", "type": "u8"}, {"name": "fw_minor", "type": "u8"}, {"name": "fw_patch", "type": "u8"}, {"name": "capabilities", "type": "u32"}, {"name": "param_count", "type": "u16"}, {"name": "table_count", "type": "u8"}, {"name": "key_count", "type": "u8"}, {"name": "layer_capacity", "type": "u8"}, {"name": "behavior_count", "type": "u16"}, {"name": "max_payload", "type": "u16"}, {"name": "device_uid", "type": "bytes", "len": 8, "note": "機器ごとの番号（HAL の device_uid の8バイトを FNV-1a 64 で混ぜた物・毎回同じ。無ければ全部 0）"}]},
+  {"op": 2, "name": "STATUS_GET", "group": "hello", "label": "状態", "req": [], "resp": [{"name": "flags", "type": "u8", "bits": {"UNSAVED": 0, "USB": 1, "BLE": 2, "LEFT": 3, "SIMULATOR": 4, "LOCKED": 5, "LOAD_DROPPED": 6}, "note": "LOCKED = ロック中。LOAD_DROPPED = 起動の時に検査を通らず捨てた保存がある"}, {"name": "top_layer", "type": "u8", "note": "並び順で一番上の効いているレイヤーの id"}, {"name": "layer_state", "type": "u32", "note": "ビットの位置 = レイヤーの id"}, {"name": "output", "type": "u8"}, {"name": "bt_profile", "type": "u8"}, {"name": "battery_right", "type": "u8"}, {"name": "battery_left", "type": "u8"}, {"name": "unsaved_count", "type": "u16"}, {"name": "uptime_ms", "type": "u32"}]},
   {"op": 16, "name": "PARAM_DESC", "group": "param", "label": "パラメーターの記述（start 番目から入るだけ）", "req": [{"name": "start", "type": "u16"}], "resp": [{"name": "total", "type": "u16"}, {"name": "items", "type": "list", "count": "u8", "fields": [{"name": "id", "type": "u16"}, {"name": "type", "type": "u8"}, {"name": "flags", "type": "u8"}, {"name": "min", "type": "i32"}, {"name": "max", "type": "i32"}, {"name": "default", "type": "i32"}]}]},
   {"op": 17, "name": "PARAM_GET", "group": "param", "label": "パラメーターを読む（番号を並べる・最大 32）", "req": [{"name": "ids", "type": "list", "count": "u8", "fields": [{"name": "id", "type": "u16"}]}], "resp": [{"name": "items", "type": "list", "count": "u8", "fields": [{"name": "id", "type": "u16"}, {"name": "status", "type": "u8"}, {"name": "value", "type": "i32"}]}]},
   {"op": 18, "name": "PARAM_GET_RANGE", "group": "param", "label": "番号の範囲を読む（入り切らない分は next から）", "req": [{"name": "first", "type": "u16"}, {"name": "last", "type": "u16"}], "resp": [{"name": "next", "type": "u16", "note": "続きの番号。0xFFFF = 終わり"}, {"name": "items", "type": "list", "count": "u8", "fields": [{"name": "id", "type": "u16"}, {"name": "value", "type": "i32"}]}]},
@@ -128,34 +135,34 @@ export const COMMANDS: CommandDef[] = [
   {"op": 20, "name": "PARAM_RESET", "group": "param", "label": "既定の値に戻す（今の値だけ。0 件 = 全部）", "req": [{"name": "ids", "type": "list", "count": "u8", "fields": [{"name": "id", "type": "u16"}]}], "resp": [{"name": "count", "type": "u16"}]},
   {"op": 32, "name": "SAVE", "group": "storage", "label": "キーボードに保存（変わった物だけ書く）", "req": [], "resp": [{"name": "written", "type": "u16"}]},
   {"op": 33, "name": "DISCARD", "group": "storage", "label": "保存した時の状態へ戻す", "req": [], "resp": [{"name": "restored", "type": "u16"}]},
-  {"op": 34, "name": "FACTORY_RESET", "group": "storage", "label": "出荷時に戻す（範囲を選ぶ）", "req": [{"name": "scope", "type": "u32", "enum": "factory_scope", "note": "ビットの和"}], "resp": []},
+  {"op": 34, "name": "FACTORY_RESET", "lock": true, "group": "storage", "label": "出荷時に戻す（範囲を選ぶ）", "req": [{"name": "scope", "type": "u32", "enum": "factory_scope", "note": "ビットの和"}], "resp": []},
   {"op": 35, "name": "UNSAVED_LIST", "group": "storage", "label": "保存と違う項目の一覧（start 番目から入るだけ）", "req": [{"name": "start", "type": "u16"}], "resp": [{"name": "total", "type": "u16"}, {"name": "next", "type": "u16", "note": "続きの start。0xFFFF = 終わり"}, {"name": "items", "type": "list", "count": "u8", "fields": [{"name": "kind", "type": "u8", "enum": "unsaved_kind"}, {"name": "table", "type": "u8", "note": "表の1件の時の表の番号（ほかは 0）"}, {"name": "id", "type": "u16", "note": "パラメーターの番号／表の位置／割り当ては 0"}]}], "note": "並びはパラメーター（番号の定義順）→ 表（表の番号順・位置順）→ 割り当て。割り当ては HAL が「保存していない変更がある」と言う時の1件だけ。"},
   {"op": 48, "name": "KM_BEHAVIORS", "group": "keymap", "label": "behavior の一覧（start 番目から入るだけ）", "req": [{"name": "start", "type": "u16"}], "resp": [{"name": "total", "type": "u16"}, {"name": "items", "type": "list", "count": "u8", "fields": [{"name": "id", "type": "u16"}, {"name": "param_count", "type": "u8"}, {"name": "name", "type": "str8"}]}]},
   {"op": 49, "name": "KM_GET", "group": "keymap", "label": "割り当てを読む（最大 24 個）", "req": [{"name": "layer", "type": "u8", "note": "レイヤーの id（無い id は NOT_FOUND）"}, {"name": "start", "type": "u8"}, {"name": "count", "type": "u8"}], "resp": [{"name": "layer", "type": "u8"}, {"name": "start", "type": "u8"}, {"name": "bindings", "type": "list", "count": "u8", "fields": [{"name": "binding", "type": "binding"}]}]},
-  {"op": 50, "name": "KM_SET", "group": "keymap", "label": "割り当てを書く（すぐ効く・最大 24 個）", "req": [{"name": "layer", "type": "u8", "note": "レイヤーの id（無い id は NOT_FOUND）"}, {"name": "start", "type": "u8"}, {"name": "bindings", "type": "list", "count": "u8", "fields": [{"name": "binding", "type": "binding"}]}], "resp": []},
+  {"op": 50, "name": "KM_SET", "lock": true, "group": "keymap", "label": "割り当てを書く（すぐ効く・最大 24 個）", "req": [{"name": "layer", "type": "u8", "note": "レイヤーの id（無い id は NOT_FOUND）"}, {"name": "start", "type": "u8"}, {"name": "bindings", "type": "list", "count": "u8", "fields": [{"name": "binding", "type": "binding"}]}], "resp": []},
   {"op": 51, "name": "KM_LAYER_INFO", "group": "keymap", "label": "レイヤー1枚の情報（並び順の index → id と名前）", "req": [{"name": "index", "type": "u8", "note": "並び順（0 = 一番下・上のレイヤーが勝つ）"}], "resp": [{"name": "count", "type": "u8"}, {"name": "capacity", "type": "u8"}, {"name": "index", "type": "u8"}, {"name": "id", "type": "u8"}, {"name": "name", "type": "str8"}]},
-  {"op": 52, "name": "KM_LAYER_SET_NAME", "group": "keymap", "label": "レイヤーの名前", "req": [{"name": "id", "type": "u8", "note": "レイヤーの id（無い id は NOT_FOUND）"}, {"name": "name", "type": "str8"}], "resp": []},
-  {"op": 53, "name": "KM_LAYER_MOVE", "group": "keymap", "label": "レイヤーの並びを変える（index。id と表の中身は変わらない）", "req": [{"name": "from", "type": "u8"}, {"name": "to", "type": "u8"}], "resp": []},
-  {"op": 54, "name": "KM_LAYER_ADD", "group": "keymap", "label": "レイヤーを足す（一番上に足す）", "req": [], "resp": [{"name": "index", "type": "u8"}, {"name": "id", "type": "u8", "note": "ZMK は消した id を使い回す"}]},
-  {"op": 55, "name": "KM_LAYER_REMOVE", "group": "keymap", "label": "レイヤーを消す（index。id 0 は消せない。その id の表7〜9は空に、コンボの印から外し、オートマウスレイヤーが向いていれば切にする）", "req": [{"name": "index", "type": "u8"}], "resp": []},
+  {"op": 52, "name": "KM_LAYER_SET_NAME", "lock": true, "group": "keymap", "label": "レイヤーの名前", "req": [{"name": "id", "type": "u8", "note": "レイヤーの id（無い id は NOT_FOUND）"}, {"name": "name", "type": "str8"}], "resp": []},
+  {"op": 53, "name": "KM_LAYER_MOVE", "lock": true, "group": "keymap", "label": "レイヤーの並びを変える（index。id と表の中身は変わらない）", "req": [{"name": "from", "type": "u8"}, {"name": "to", "type": "u8"}], "resp": []},
+  {"op": 54, "name": "KM_LAYER_ADD", "lock": true, "group": "keymap", "label": "レイヤーを足す（一番上に足す）", "req": [], "resp": [{"name": "index", "type": "u8"}, {"name": "id", "type": "u8", "note": "ZMK は消した id を使い回す"}]},
+  {"op": 55, "name": "KM_LAYER_REMOVE", "lock": true, "group": "keymap", "label": "レイヤーを消す（index。id 0 は消せない。その id の表7〜9は空に、コンボの印から外し、オートマウスレイヤーが向いていれば切にする）", "req": [{"name": "index", "type": "u8"}], "resp": []},
   {"op": 64, "name": "TABLE_INFO", "group": "table", "label": "表の一覧", "req": [], "resp": [{"name": "tables", "type": "list", "count": "u8", "fields": [{"name": "id", "type": "u8"}, {"name": "count", "type": "u16"}, {"name": "entry_min", "type": "u16"}, {"name": "entry_max", "type": "u16"}]}]},
   {"op": 65, "name": "TABLE_GET", "group": "table", "label": "表の1件を読む", "req": [{"name": "table", "type": "u8"}, {"name": "index", "type": "u16"}], "resp": [{"name": "table", "type": "u8"}, {"name": "index", "type": "u16"}, {"name": "data", "type": "bytes"}]},
-  {"op": 66, "name": "TABLE_SET", "group": "table", "label": "表の1件を書く（すぐ効く）", "req": [{"name": "table", "type": "u8"}, {"name": "index", "type": "u16"}, {"name": "data", "type": "bytes"}], "resp": []},
-  {"op": 67, "name": "TABLE_CLEAR", "group": "table", "label": "表の1件を定義の空の1件にする（板の既定には戻さない・0xFFFF = その表を全部）", "req": [{"name": "table", "type": "u8"}, {"name": "index", "type": "u16"}], "resp": []},
+  {"op": 66, "name": "TABLE_SET", "lock": true, "group": "table", "label": "表の1件を書く（すぐ効く）", "req": [{"name": "table", "type": "u8"}, {"name": "index", "type": "u16"}, {"name": "data", "type": "bytes"}], "resp": []},
+  {"op": 67, "name": "TABLE_CLEAR", "lock": true, "group": "table", "label": "表の1件を定義の空の1件にする（板の既定には戻さない・0xFFFF = その表を全部）", "req": [{"name": "table", "type": "u8"}, {"name": "index", "type": "u16"}], "resp": []},
   {"op": 68, "name": "TABLE_GET_SAVED", "group": "table", "label": "保存してある1件を読む（TABLE_GET と同じ形・保存が無ければ板の既定）", "req": [{"name": "table", "type": "u8"}, {"name": "index", "type": "u16"}], "resp": [{"name": "table", "type": "u8"}, {"name": "index", "type": "u16"}, {"name": "data", "type": "bytes"}]},
   {"op": 69, "name": "TABLE_GET_RANGE", "group": "table", "label": "表をまとめて読む（start から count 件・入るだけ）", "req": [{"name": "table", "type": "u8"}, {"name": "start", "type": "u16"}, {"name": "count", "type": "u16", "note": "0 = 入るだけ"}], "resp": [{"name": "table", "type": "u8"}, {"name": "next", "type": "u16", "note": "続きの start。0xFFFF = 表の終わりまで読んだ"}, {"name": "entries", "type": "list", "count": "u8", "fields": [{"name": "index", "type": "u16"}, {"name": "data", "type": "bytes8", "note": "長さ 0 = 定義の空の1件（TABLE_CLEAR の後と同じ中身）"}]}]},
-  {"op": 70, "name": "TABLE_RESET", "group": "table", "label": "表の1件を板の既定に戻す（0xFFFF = その表を全部・PARAM_RESET と対）", "req": [{"name": "table", "type": "u8"}, {"name": "index", "type": "u16"}], "resp": []},
-  {"op": 80, "name": "TELEMETRY_SET", "group": "telemetry", "label": "流す知らせを選ぶ", "req": [{"name": "mask", "type": "u32", "bits_from": "telemetry"}, {"name": "input_interval_ms", "type": "u16", "note": "EV_INPUT と EV_STICK の最短の間（0 = 16ms。16 未満は 16）"}], "resp": [{"name": "mask", "type": "u32"}, {"name": "input_interval_ms", "type": "u16"}]},
-  {"op": 88, "name": "EV_STATUS", "group": "telemetry", "event": true, "label": "状態の変化（STATUS_GET と同じ形）", "resp": [{"name": "flags", "type": "u8", "bits": {"UNSAVED": 0, "USB": 1, "BLE": 2, "LEFT": 3, "SIMULATOR": 4}}, {"name": "top_layer", "type": "u8", "note": "並び順で一番上の効いているレイヤーの id"}, {"name": "layer_state", "type": "u32", "note": "ビットの位置 = レイヤーの id"}, {"name": "output", "type": "u8"}, {"name": "bt_profile", "type": "u8"}, {"name": "battery_right", "type": "u8"}, {"name": "battery_left", "type": "u8"}, {"name": "unsaved_count", "type": "u16"}, {"name": "uptime_ms", "type": "u32"}]},
+  {"op": 70, "name": "TABLE_RESET", "lock": true, "group": "table", "label": "表の1件を板の既定に戻す（0xFFFF = その表を全部・PARAM_RESET と対）", "req": [{"name": "table", "type": "u8"}, {"name": "index", "type": "u16"}], "resp": []},
+  {"op": 80, "name": "TELEMETRY_SET", "group": "telemetry", "label": "流す知らせを選ぶ（受けてから 60 秒で自分で止まる・ロック中は KEY を落とす）", "req": [{"name": "mask", "type": "u32", "bits_from": "telemetry"}, {"name": "input_interval_ms", "type": "u16", "note": "EV_INPUT と EV_STICK の最短の間（0 = 16ms。16 未満は 16）"}], "resp": [{"name": "mask", "type": "u32"}, {"name": "input_interval_ms", "type": "u16"}]},
+  {"op": 88, "name": "EV_STATUS", "group": "telemetry", "event": true, "label": "状態の変化（STATUS_GET と同じ形）", "resp": [{"name": "flags", "type": "u8", "bits": {"UNSAVED": 0, "USB": 1, "BLE": 2, "LEFT": 3, "SIMULATOR": 4, "LOCKED": 5, "LOAD_DROPPED": 6}, "note": "LOCKED = ロック中。LOAD_DROPPED = 起動の時に検査を通らず捨てた保存がある"}, {"name": "top_layer", "type": "u8", "note": "並び順で一番上の効いているレイヤーの id"}, {"name": "layer_state", "type": "u32", "note": "ビットの位置 = レイヤーの id"}, {"name": "output", "type": "u8"}, {"name": "bt_profile", "type": "u8"}, {"name": "battery_right", "type": "u8"}, {"name": "battery_left", "type": "u8"}, {"name": "unsaved_count", "type": "u16"}, {"name": "uptime_ms", "type": "u32"}]},
   {"op": 89, "name": "EV_INPUT", "group": "telemetry", "event": true, "label": "入力機器の生の動きと計算後（間の分を足し合わせる）", "resp": [{"name": "device", "type": "u8", "enum": "pointer_device"}, {"name": "t_ms", "type": "u32"}, {"name": "samples", "type": "u8"}, {"name": "raw_x", "type": "i16"}, {"name": "raw_y", "type": "i16"}, {"name": "cursor_x", "type": "i16"}, {"name": "cursor_y", "type": "i16"}, {"name": "wheel", "type": "i16"}, {"name": "hwheel", "type": "i16"}, {"name": "mode", "type": "u8", "enum": "pointer_mode"}, {"name": "speed", "type": "u16", "note": "速さ（カウント/秒）"}]},
   {"op": 90, "name": "EV_KEY", "group": "telemetry", "event": true, "label": "キーの押し離し", "resp": [{"name": "t_ms", "type": "u32"}, {"name": "position", "type": "u8"}, {"name": "pressed", "type": "u8"}, {"name": "key_class", "type": "u8", "enum": "key_class"}]},
   {"op": 91, "name": "EV_STICK", "group": "telemetry", "event": true, "label": "スティックの真ん中からのずれと正規化した値", "resp": [{"name": "t_ms", "type": "u32"}, {"name": "raw_x", "type": "i16", "note": "左手のドライバーが送る真ん中からのずれ（mV）"}, {"name": "raw_y", "type": "i16", "note": "真ん中からのずれ（mV）"}, {"name": "norm_x", "type": "i16"}, {"name": "norm_y", "type": "i16"}]},
   {"op": 92, "name": "EV_ENCODER", "group": "telemetry", "event": true, "label": "エンコーダー（生のカチと出した回数）", "resp": [{"name": "t_ms", "type": "u32"}, {"name": "encoder", "type": "u8"}, {"name": "raw_steps", "type": "i8"}, {"name": "direction", "type": "i8"}, {"name": "count", "type": "u8"}]},
   {"op": 93, "name": "EV_LOG", "group": "telemetry", "event": true, "label": "記録", "resp": [{"name": "t_ms", "type": "u32"}, {"name": "level", "type": "u8", "enum": "log_level"}, {"name": "text", "type": "bytes"}]},
-  {"op": 96, "name": "REBOOT", "group": "device", "label": "再起動・書き込み待ち", "req": [{"name": "target", "type": "u8", "enum": "reboot_target"}, {"name": "mode", "type": "u8", "enum": "reboot_mode"}], "resp": []},
+  {"op": 96, "name": "REBOOT", "lock": true, "group": "device", "label": "再起動・書き込み待ち", "req": [{"name": "target", "type": "u8", "enum": "reboot_target"}, {"name": "mode", "type": "u8", "enum": "reboot_mode"}], "resp": []},
   {"op": 97, "name": "BT_SELECT", "group": "device", "label": "Bluetooth のつなぎ先を選ぶ", "req": [{"name": "profile", "type": "u8"}], "resp": []},
-  {"op": 98, "name": "BT_CLEAR", "group": "device", "label": "Bluetooth のつなぎ先を消す（0xFF = 全部）", "req": [{"name": "profile", "type": "u8"}], "resp": []},
-  {"op": 99, "name": "BT_INFO", "group": "device", "label": "Bluetooth のつなぎ先の一覧", "req": [], "resp": [{"name": "active", "type": "u8"}, {"name": "profiles", "type": "list", "count": "u8", "fields": [{"name": "connected", "type": "u8"}, {"name": "bonded", "type": "u8"}, {"name": "addr0", "type": "u8"}, {"name": "addr1", "type": "u8"}, {"name": "addr2", "type": "u8"}, {"name": "addr3", "type": "u8"}, {"name": "addr4", "type": "u8"}, {"name": "addr5", "type": "u8"}]}]},
+  {"op": 98, "name": "BT_CLEAR", "lock": true, "group": "device", "label": "Bluetooth のつなぎ先を消す（0xFF = 全部）", "req": [{"name": "profile", "type": "u8"}], "resp": []},
+  {"op": 99, "name": "BT_INFO", "group": "device", "label": "Bluetooth のつなぎ先の一覧（ロック中は番地を 0 で返す）", "req": [], "resp": [{"name": "active", "type": "u8"}, {"name": "profiles", "type": "list", "count": "u8", "fields": [{"name": "connected", "type": "u8"}, {"name": "bonded", "type": "u8"}, {"name": "addr0", "type": "u8"}, {"name": "addr1", "type": "u8"}, {"name": "addr2", "type": "u8"}, {"name": "addr3", "type": "u8"}, {"name": "addr4", "type": "u8"}, {"name": "addr5", "type": "u8"}]}]},
   {"op": 100, "name": "OUTPUT_SELECT", "group": "device", "label": "出し先（USB／Bluetooth）", "req": [{"name": "output", "type": "u8", "enum": "output"}], "resp": []},
 ];
 
@@ -163,6 +170,7 @@ export interface ParamDef { id: number; name: string; group: string; groupId: nu
 export const PARAMS: ParamDef[] = [
   {"id": 256, "name": "system_sleep_timeout_min", "group": "system", "groupId": 1, "item": 0, "itemName": "sleep_timeout_min", "type": "int", "min": 0, "max": 240, "default": 30, "step": 1, "scale": 1, "unit": "min", "label": "スリープまでの時間（0 = しない）", "enum": null, "device": "both", "flags": 1},
   {"id": 257, "name": "system_idle_timeout_s", "group": "system", "groupId": 1, "item": 1, "itemName": "idle_timeout_s", "type": "int", "min": 5, "max": 3600, "default": 30, "step": 1, "scale": 1, "unit": "s", "label": "何もしないと省電力に入るまで", "enum": null, "device": "both", "flags": 1},
+  {"id": 258, "name": "system_security_lock", "group": "system", "groupId": 1, "item": 2, "itemName": "security_lock", "type": "bool", "min": 0, "max": 1, "default": 1, "step": 1, "scale": 1, "unit": "", "label": "ロックを使う（0 = 使わない。変えるのはロックが外れている時だけ）", "enum": null, "device": "both", "flags": 1},
   {"id": 512, "name": "typing_tap_dance_term_ms", "group": "typing", "groupId": 2, "item": 0, "itemName": "tap_dance_term_ms", "type": "int", "min": 50, "max": 1000, "default": 200, "step": 1, "scale": 1, "unit": "ms", "label": "2回押しの間", "enum": null, "device": "right", "flags": 0},
   {"id": 513, "name": "typing_combo_timeout_ms", "group": "typing", "groupId": 2, "item": 1, "itemName": "combo_timeout_ms", "type": "int", "min": 10, "max": 500, "default": 50, "step": 1, "scale": 1, "unit": "ms", "label": "コンボの同時とみなす間の既定", "enum": null, "device": "right", "flags": 0},
   {"id": 514, "name": "typing_sticky_release_ms", "group": "typing", "groupId": 2, "item": 2, "itemName": "sticky_release_ms", "type": "int", "min": 100, "max": 10000, "default": 1000, "step": 1, "scale": 1, "unit": "ms", "label": "ワンショットが切れるまで", "enum": null, "device": "right", "flags": 0},
@@ -291,6 +299,7 @@ export const PARAMS: ParamDef[] = [
 export const ParamId = {
   "system_sleep_timeout_min": 256,
   "system_idle_timeout_s": 257,
+  "system_security_lock": 258,
   "typing_tap_dance_term_ms": 512,
   "typing_combo_timeout_ms": 513,
   "typing_sticky_release_ms": 514,

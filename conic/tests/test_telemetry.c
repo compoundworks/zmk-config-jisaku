@@ -124,8 +124,8 @@ TEST(ev_status_on_change_only) {
     t_drain(s);
     CHECK_EQ(t_count_events(CONIC_OP_EV_STATUS), 3);
     CHECK_EQ(t_events[t_event_count - 1].data[0] & 1, 1);
-    s->dev.battery_left = 64;
-    conic_sim_advance(s, 10);
+    s->dev.battery_left = 64; /* 命令の外で変わる物は tick で 1 秒ごとに見る */
+    conic_sim_advance(s, CONIC_STATUS_POLL_MS);
     t_drain(s);
     CHECK_EQ(t_count_events(CONIC_OP_EV_STATUS), 4);
 }

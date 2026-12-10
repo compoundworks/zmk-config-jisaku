@@ -12,7 +12,6 @@ uint32_t conic_isqrt64(uint64_t v);
 int32_t conic_log2_q16(uint32_t x);           /* x >= 1 */
 uint32_t conic_exp2_q16(int32_t l);           /* l <= 0 で 2^(l/65536) * 65536 */
 int32_t conic_pow_permille(int32_t n, int32_t exp_permille); /* 1000 * (n/1000)^(e/1000)・n は 0..1000 */
-int64_t conic_div_trunc(int64_t a, int64_t b); /* 0 に向けて切る */
 
 /* パラメーター（芯の中から速く読む） */
 static inline int32_t conic_p(const conic_core *c, uint16_t id) { return conic_param(c, id); }
@@ -39,9 +38,13 @@ void conic_automouse_motion(conic_core *c, uint8_t dev, uint32_t magnitude, uint
 void conic_automouse_key(conic_core *c, uint8_t key_class, bool pressed, uint32_t t);
 void conic_automouse_tick(conic_core *c, uint32_t t);
 void conic_automouse_layer_state(conic_core *c, uint32_t layer_state);
-/* KM_LAYER_REMOVE の前に呼ぶ（消すレイヤーの id） */
+/* KM_LAYER_REMOVE で HAL が消した後に呼ぶ（消したレイヤーの id） */
 void conic_automouse_layer_removed(conic_core *c, uint8_t id);
 void conic_tables_layer_removed(conic_core *c, uint8_t id);
+/* ロックを使っているか（security_lock が 1 で、HAL に is_unlocked がある） */
+bool conic_lock_in_use(const conic_core *c);
+/* HAL の binding_validate に通す（CONIC_ST_*） */
+int conic_binding_check_hal(const conic_core *c, const conic_binding *b);
 
 /* ポインティングの状態をパラメーターが変わった時に整える */
 void conic_pointing_reset(conic_core *c, uint8_t dev);

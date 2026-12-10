@@ -53,7 +53,7 @@ TEST(save_writes_only_changed_params_one_key_each) {
     uint32_t w0 = s->storage_writes;
     CHECK_EQ(t_request(s, CONIC_OP_SAVE, NULL, 0, &r), CONIC_ST_OK);
     CHECK_EQ(conic_get_u16(r.data), 2);
-    CHECK_EQ(s->storage_writes - w0, 2);
+    CHECK_EQ(s->storage_writes - w0, 3); /* 2件と、初めての SAVE で保存の形の版 */
     CHECK_EQ(slots_used(s, 1), 2);
     CHECK(!conic_has_unsaved(&s->core));
     /* 何も変えずにもう一度保存しても書かない */
@@ -246,7 +246,7 @@ TEST(macro_length_follows_step_count) {
     for (int i = 0; i < 20; i++) {
         uint8_t *st = e + 5 + 11 * i;
         st[0] = (uint8_t)(i % 4);
-        conic_binding b = {i % 4 == 3 ? CONIC_BEHAVIOR_NONE : CONIC_SIM_BEH_KP, 0x70004u + (uint32_t)i, 0};
+        conic_binding b = {i % 4 == 3 ? CONIC_BEHAVIOR_NONE : CONIC_SIM_BEH_KP, i % 4 == 3 ? 100u : 0x70004u + (uint32_t)i, 0};
         conic_write_binding(st + 1, &b);
     }
     CHECK_EQ(set_entry(s, CONIC_TABLE_MACRO, 31, e, sizeof(e)), CONIC_ST_OK);

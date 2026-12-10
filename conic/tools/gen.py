@@ -252,6 +252,7 @@ def c_header(model):
     a("#ifndef CONIC_SCHEMA_H")
     a("#define CONIC_SCHEMA_H")
     a("")
+    a("#include <stdbool.h>")
     a("#include <stdint.h>")
     a("")
     a(f"#define CONIC_PROTOCOL_VERSION {s['protocol_version']}")
@@ -270,6 +271,18 @@ def c_header(model):
     a("/* 命令 */")
     for c in s["commands"]:
         a(f"#define CONIC_OP_{c['name']} 0x{c['op']:02X}")
+    a("")
+    a("/* ロックの下の命令（定義の \"lock\": true）。ロック中は実行せず CONIC_ST_LOCKED を返す */")
+    a("static inline bool conic_op_needs_unlock(uint8_t op) {")
+    a("    switch (op) {")
+    for c in s["commands"]:
+        if c.get("lock"):
+            a(f"    case CONIC_OP_{c['name']}:")
+    a("        return true;")
+    a("    default:")
+    a("        return false;")
+    a("    }")
+    a("}")
     a("")
     a("/* 機能の印 */")
     for c in s["capabilities"]:
@@ -490,7 +503,7 @@ def ts_schema(model):
     a("")
     a("export type FieldType = 'u8' | 'i8' | 'u16' | 'i16' | 'u32' | 'i32' | 'binding' | 'struct' | 'str8' | 'bytes' | 'bytes8' | 'list';")
     a("export interface PayloadField { name: string; type: FieldType; count?: 'u8'; len?: number; fields?: PayloadField[]; enum?: string; note?: string; bits?: Record<string, number>; bits_from?: string }")
-    a("export interface CommandDef { op: number; name: string; group: string; label: string; event?: boolean; req?: PayloadField[]; resp: PayloadField[]; note?: string }")
+    a("export interface CommandDef { op: number; name: string; group: string; label: string; event?: boolean; lock?: boolean; req?: PayloadField[]; resp: PayloadField[]; note?: string }")
     cmds = []
     by_name = {c["name"]: c for c in s["commands"]}
     for c in s["commands"]:
@@ -532,7 +545,8 @@ def readme_section(model):
     s = model["schema"]
     L = [README_START, "", f"定義のハッシュ `0x{model['hash']:08X}`・決まりの版 {s['protocol_version']}・"
          f"命令 {len(s['commands'])}・パラメーター {len(model['params'])}・表 {len(model['tables'])}", ""]
-    L += ["### 命令", "", "| 番号 | 名前 | 意味 | 頼み | 返事 |", "|---|---|---|---|---|"]
+    L += ["### 命令", "", "ロックの列が「要」の命令は、キーボードのロックが外れている時だけ受ける（ロック中は LOCKED）。", "",
+          "| 番号 | 名前 | 意味 | ロック | 頼み | 返事 |", "|---|---|---|---|---|---|"]
     by_name = {c["name"]: c for c in s["commands"]}
 
     def fields(fs):
@@ -551,7 +565,8 @@ def readme_section(model):
         return ", ".join(out)
     for c in s["commands"]:
         req = "（知らせ）" if c.get("event") else fields(c.get("req", []))
-        L.append(f"| 0x{c['op']:02X} | {c['name']} | {c['label']} | {req} | {fields(c.get('resp', []))} |")
+        lk = "要" if c.get("lock") else ""
+        L.append(f"| 0x{c['op']:02X} | {c['name']} | {c['label']} | {lk} | {req} | {fields(c.get('resp', []))} |")
     L += ["", "### status", "", " / ".join(f"{x['value']} {x['name']}" for x in s["status"]), ""]
     L += ["### パラメーター", "", "| 番号 | 名前 | 意味 | 最小 | 最大 | 既定 | 単位 |", "|---|---|---|---|---|---|---|"]
     for p in model["params"]:

@@ -6,7 +6,17 @@ TEST(hello_answers_versions) {
     t_resp r;
     CHECK_EQ(t_request(s, CONIC_OP_HELLO, NULL, 0, &r), CONIC_ST_OK);
     CHECK_EQ(r.len, 30);
-    CHECK(!memcmp(r.data + 22, "CONICSIM", 8)); /* 機器ごとの番号 */
+    /* 機器ごとの番号: 生の "CONICSIM" を FNV-1a 64 で混ぜた物（生の番号は出さない） */
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (int i = 0; i < 8; i++) {
+        h ^= (uint8_t)"CONICSIM"[i];
+        h *= 0x100000001B3ull;
+    }
+    for (int i = 0; i < 8; i++) CHECK_EQ(r.data[22 + i], (uint8_t)(h >> (8 * i)));
+    CHECK(memcmp(r.data + 22, "CONICSIM", 8) != 0);
+    t_resp r2;
+    t_request(s, CONIC_OP_HELLO, NULL, 0, &r2);
+    CHECK(!memcmp(r.data + 22, r2.data + 22, 8)); /* 毎回同じ */
     CHECK_EQ(conic_get_u16(r.data), CONIC_PROTOCOL_VERSION);
     CHECK_EQ(conic_get_u32(r.data + 2), CONIC_SCHEMA_HASH);
     uint32_t caps = conic_get_u32(r.data + 9);
