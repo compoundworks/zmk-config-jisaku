@@ -21,18 +21,30 @@ import gen
 ROOT = Path(__file__).resolve().parent.parent
 KEYMAP = ROOT.parent / "config" / "jisaku.keymap"
 OUT = ROOT / "sim" / "gen" / "keymap_default.c"
+OUT_H = ROOT / "sim" / "gen" / "sim_behaviors.h"
 ZMK_APP = Path(os.environ.get("ZMK_APP", str(Path.home() / "conic-fw" / "zmk" / "app")))
 ZEPHYR = Path(os.environ.get("ZEPHYR_BASE", str(ZMK_APP.parent.parent / "zephyr")))
 
-# 練習の相手が答える behavior の一覧（番号 = 並びの位置。名前はファームウェアを更新しても変えない）
+# 練習の相手が答える behavior の一覧: (名前, keymap で使う名前, 引数の数)。
+# 名前は実機と同じ devicetree のノードの名前（右手の zephyr.dts）。conic_macro から下は打鍵の conic の behavior の
+# 仮の名前（ZMK の側を作っている人が決めたら合わせる）。
+# id は実機の local id と同じく続き番号にしない（0x20 から 5 ずつ飛ばす）。芯が「その id があるか」で確かめる事を試すため
 BEHAVIORS = [
-    ("kp", 1), ("mt", 2), ("lt", 2), ("mo", 1), ("tog", 1), ("to", 1), ("sl", 1), ("sk", 1),
-    ("trans", 0), ("none", 0), ("mkp", 1), ("msc", 1), ("mmv", 1), ("bt", 2), ("out", 1),
-    ("sys_reset", 0), ("bootloader", 0), ("caps_word", 0), ("key_repeat", 0),
-    ("conic_macro", 1), ("conic_tap_dance", 1), ("conic_mod_morph", 1), ("conic_aim", 0), ("conic_boost", 0),
+    ("key_press", "kp", 1), ("key_toggle", "kt", 1), ("transparent", "trans", 0), ("none", "none", 0),
+    ("mod_tap", "mt", 2), ("layer_tap", "lt", 2), ("grave_escape", "gresc", 0), ("sticky_key", "sk", 1),
+    ("sticky_layer", "sl", 1), ("momentary_layer", "mo", 1), ("toggle_layer", "tog", 1), ("to_layer", "to", 1),
+    ("sysreset", "sys_reset", 0), ("bootload", "bootloader", 0), ("bluetooth", "bt", 2), ("output", "out", 1),
+    ("caps_word", "caps_word", 0), ("key_repeat", "key_repeat", 0), ("mouse_key_press", "mkp", 1),
+    ("mouse_move", "mmv", 1), ("mouse_scroll", "msc", 1), ("studio_unlock", "studio_unlock", 0),
+    ("conic_aim", "conic_aim", 0), ("conic_boost", "conic_boost", 0), ("conic_enc", "conic_enc", 1),
+    ("conic_sl", "conic_sl", 1),
+    ("conic_macro", "conic_macro", 1), ("conic_tap_dance", "conic_tap_dance", 1),
+    ("conic_mod_morph", "conic_mod_morph", 1), ("conic_mod_tap", "conic_mod_tap", 2),
+    ("conic_layer_tap", "conic_layer_tap", 2),
 ]
-BEH_ID = {name: i for i, (name, _) in enumerate(BEHAVIORS)}
-PARAMS = dict(BEHAVIORS)
+BEHAVIOR_ID_BASE, BEHAVIOR_ID_STEP = 0x20, 5
+BEH_ID = {label: BEHAVIOR_ID_BASE + BEHAVIOR_ID_STEP * i for i, (_, label, _) in enumerate(BEHAVIORS)}
+PARAMS = {label: pc for _, label, pc in BEHAVIORS}
 
 
 def preprocess(text: str) -> str:
@@ -148,8 +160,8 @@ def render(macros, combos, sensors, layers) -> str:
     L = ["/* 作った物（tools/keymap_to_c.py が config/jisaku.keymap から作った）。手で直さない。 */",
          '#include "sim_board.h"', ""]
     L.append("const conic_sim_behavior conic_sim_behaviors[CONIC_SIM_BEHAVIOR_COUNT] = {")
-    for i, (n, pc) in enumerate(BEHAVIORS):
-        L.append(f'    {{{i}, {pc}, "{n}"}},')
+    for n, label, pc in BEHAVIORS:
+        L.append(f'    {{0x{BEH_ID[label]:02X}, {pc}, "{n}"}}, /* &{label} */')
     L.append("};")
     L.append("")
     L.append(f"const uint8_t conic_sim_default_layer_count = {len(layers)};")
@@ -189,14 +201,26 @@ def render(macros, combos, sensors, layers) -> str:
     return "\n".join(L) + "\n"
 
 
+def render_header() -> str:
+    L = ["/* 作った物（tools/keymap_to_c.py）。手で直さない。練習の相手の behavior の id（続き番号ではない） */",
+         "#ifndef CONIC_SIM_BEHAVIORS_H", "#define CONIC_SIM_BEHAVIORS_H", "",
+         f"#define CONIC_SIM_BEHAVIOR_COUNT {len(BEHAVIORS)}"]
+    for n, label, _ in BEHAVIORS:
+        L.append(f"#define CONIC_SIM_BEH_{label.upper()} 0x{BEH_ID[label]:02X} /* {n} */")
+    L += ["", "#endif"]
+    return "\n".join(L) + "\n"
+
+
 def main(argv):
     out = render(*parse(KEYMAP.read_text()))
+    out_h = render_header()
     if "--check" in argv:
-        ok = OUT.exists() and OUT.read_text() == out
+        ok = OUT.exists() and OUT.read_text() == out and OUT_H.exists() and OUT_H.read_text() == out_h
         print("keymap --check: 合っている" if ok else f"keymap と合わない: {OUT}（make keymap）", file=sys.stdout if ok else sys.stderr)
         return 0 if ok else 1
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(out)
+    OUT_H.write_text(out_h)
     print(f"keymap: {OUT.relative_to(ROOT)}")
     return 0
 

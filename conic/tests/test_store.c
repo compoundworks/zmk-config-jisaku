@@ -226,12 +226,12 @@ TEST(combo_validation) {
     e[0] = 4;
     CHECK_EQ(set_entry(s, CONIC_TABLE_COMBO, 4, e, sizeof(e)), CONIC_ST_OUT_OF_RANGE); /* 印の外 */
     e[0] = 1;
-    b.behavior = 77;
+    b.behavior = CONIC_SIM_BEH_KP + 1; /* 間の、無い id */
     conic_write_binding(e + CONIC_T_COMBO_BINDING_OFF, &b);
     CHECK_EQ(set_entry(s, CONIC_TABLE_COMBO, 4, e, sizeof(e)), CONIC_ST_OUT_OF_RANGE);
     CHECK_EQ(set_entry(s, CONIC_TABLE_COMBO, 4, e, sizeof(e) - 1), CONIC_ST_BAD_ARGS);
     t_put16(e + CONIC_T_COMBO_TIMEOUT_MS_OFF, 1001);
-    b.behavior = 0;
+    b.behavior = CONIC_SIM_BEH_KP;
     conic_write_binding(e + CONIC_T_COMBO_BINDING_OFF, &b);
     CHECK_EQ(set_entry(s, CONIC_TABLE_COMBO, 4, e, sizeof(e)), CONIC_ST_OUT_OF_RANGE);
 }
@@ -304,7 +304,7 @@ TEST(encoder_and_stick_key_bindings_lookup) {
     conic_sim *s = t_sim();
     conic_binding b;
     CHECK(conic_encoder_binding(&s->core, 0, 0x41, 1, &b)); /* 空のレイヤーは下へたどる */
-    CHECK_EQ(b.behavior, 11);                               /* msc */
+    CHECK_EQ(b.behavior, CONIC_SIM_BEH_MSC);                /* mouse_scroll */
     CHECK(conic_encoder_binding(&s->core, 1, 1, -1, &b));
     CHECK(!conic_stick_key_binding(&s->core, 0, 0, &b));
     uint8_t sk[CONIC_TABLE_STICK_KEYS_ENTRY_MAX];

@@ -59,6 +59,9 @@ eq(hello.table_count, TABLES.length, '表の数');
 eq(hello.key_count, 62, 'キーの数');
 eq(new TextDecoder().decode(hello.device_uid as Uint8Array), 'CONICSIM', '機器ごとの番号（8 バイト）');
 const status = c.must('STATUS_GET');
+const firstBehaviors = c.must('KM_BEHAVIORS', { start: 0 }).items as { id: number; name: string }[];
+const kpId = firstBehaviors.find((b) => b.name === 'key_press')!.id;
+ok(kpId !== 0, 'key_press の id は続き番号の 0 ではない');
 eq(status.battery_right, 80, '右の電池');
 eq(status.battery_left, 65, '左の電池');
 ok((status.flags as number) & 16, '練習の相手の印');
@@ -120,11 +123,11 @@ for (const t of TABLES) {
 
 // ---- 書いて読み戻す
 const newMacro = { wait_ms: 10, tap_ms: 20, step_count: 2, steps: [
-  { kind: 0, binding: { behavior: 0, param1: 0x7000b, param2: 0 } },
+  { kind: 0, binding: { behavior: kpId, param1: 0x7000b, param2: 0 } },
   { kind: 3, binding: { behavior: 0xffff, param1: 100, param2: 0 } }] };
 eq(c.call('TABLE_SET', { table: TableId.macro, index: 5, data: encodeEntry('macro', newMacro) }).status, Status.OK, 'マクロを書く');
 eq(decodeEntry('macro', c.must('TABLE_GET', { table: TableId.macro, index: 5 }).data as Uint8Array), newMacro, 'マクロを読み戻す');
-const badCombo = encodeEntry('combo', { flags: 1, key_count: 2, keys: [3, 99], binding: { behavior: 0, param1: 4, param2: 0 } });
+const badCombo = encodeEntry('combo', { flags: 1, key_count: 2, keys: [3, 99], binding: { behavior: kpId, param1: 4, param2: 0 } });
 eq(c.call('TABLE_SET', { table: TableId.combo, index: 3, data: badCombo }).status, Status.OUT_OF_RANGE, '範囲の外のキー');
 const dl = encodeEntry('device_layer', { mode: 3, speed: 0 });
 eq(c.call('TABLE_SET', { table: TableId.device_layer, index: 2, data: dl }).status, Status.OK, '表7 を書く');
@@ -137,10 +140,11 @@ for (let start = 0; ;) {
   if (behaviors.length >= (b.total as number)) break;
   start = behaviors.length;
 }
-ok(behaviors.some((b) => b.name === 'kp') && behaviors.some((b) => b.name === 'conic_macro'), 'behavior の名前');
+ok(behaviors.some((b) => b.name === 'key_press') && behaviors.some((b) => b.name === 'conic_macro'), 'behavior の名前');
+eq(c.call('KM_SET', { layer: 1, start: 3, bindings: [{ behavior: kpId + 1, param1: 4, param2: 0 }] }).status, Status.OUT_OF_RANGE, '無い behavior の id は拒む');
 const km = c.must('KM_GET', { layer: 0, start: 0, count: 24 });
-eq((km.bindings as Binding[])[0], { behavior: 0, param1: 0x70014, param2: 0 }, 'レイヤー0 の 0番 = Q');
-eq(c.call('KM_SET', { layer: 1, start: 3, bindings: [{ behavior: 0, param1: 0x7001e, param2: 0 }] }).status, Status.OK, 'KM_SET');
+eq((km.bindings as Binding[])[0], { behavior: kpId, param1: 0x70014, param2: 0 }, 'レイヤー0 の 0番 = Q');
+eq(c.call('KM_SET', { layer: 1, start: 3, bindings: [{ behavior: kpId, param1: 0x7001e, param2: 0 }] }).status, Status.OK, 'KM_SET');
 eq((c.must('KM_GET', { layer: 1, start: 3, count: 1 }).bindings as Binding[])[0].param1, 0x7001e, 'KM_SET を読み戻す');
 const li = c.must('KM_LAYER_INFO', { index: 0 });
 eq(li.name, '基本（大西配列）', 'レイヤーの名前（UTF-8）');

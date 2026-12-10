@@ -53,7 +53,9 @@ make typecheck TSC=<アプリ>/node_modules/.bin/tsc TS_TYPES=<アプリ>/node_m
 | `conic_sim_layer_state()` `conic_sim_last_out(dev)` | 今のレイヤー・最後のポインティングの結果 |
 | `conic_sim_storage_export()` `conic_sim_storage_import(len)` | 保存の中身の書き出しと読み込み（ページを開き直しても残すため。形 = `"CNS1"` + 件数 u16 + {key u32, len u16, data}） |
 
-偽物のキーボード: 62キー・レイヤー8枚＋空き4枚（`jisaku.keymap` と同じ割り当て・名前）・コンボ3つ・マクロ3つ・behavior 24個・右手 USB・左手つながっている・電池 右 80%／左 65%・Bluetooth の0番を覚えている。再起動の命令は 100ms 後に「保存から立ち上げ直す」まねをする。
+偽物のキーボード: 62キー・レイヤー8枚＋空き4枚（`jisaku.keymap` と同じ割り当て・名前）・コンボ3つ・マクロ3つ・behavior 31個・右手 USB・左手つながっている・電池 右 80%／左 65%・Bluetooth の0番を覚えている。再起動の命令は 100ms 後に「保存から立ち上げ直す」まねをする。
+
+**練習の相手がキーの動きをどこまで真似るか**: キーを押すと、並び順で一番上の効いているレイヤーから割り当てを読み（`&trans` は下へたどる）、その behavior を「文字など・クリック・修飾キー・レイヤーのキー」に分けて芯に渡す。これで動くのは、オートマウスレイヤー（入る・クリックの間は戻らない・文字のキーで戻る）、EV_KEY の知らせ、`&conic_aim`・`&conic_boost`（押している間カーソルを遅く・速くする）だけ。レイヤーの切り替えは、割り当て（`&lt`・`&mo`・`&tog`・`&to`・`&sl`）を押しても起きない。変わるのは `conic_sim_layer(id, on)`（台本の `layer n on|off`）とオートマウスレイヤーだけ。キーの出力（`&kp` の文字・`&mkp` のクリック・修飾キー）は作らず、記録もしない。コンボ・マクロ（呼ぶ手順も）・長押し・2回押し・Shift で別の文字・`&key_repeat`・`&caps_word`・Bluetooth や出し先の behavior も動かさない（表の中身を検査して持つだけ）。ポインティング（ボール・パッド・スティック）とエンコーダーは芯の計算そのままで、カーソル・スクロール・向きのキー・回した数が出る。ただし表9のエンコーダーの割り当ては `conic_encoder_binding` で引けるだけで、引いた behavior は実行しない。アプリの「試す」画面で練習の相手が答えられるのは、ポインティングの計算と、どのキーにどの割り当てが当たるか（`conic_sim_resolve`）まで。
 
 ## ZMK につなぐ人へ
 
@@ -115,7 +117,8 @@ HAL（`conic_hal`・NULL の関数は「この版には無い機能」と答え�
 - **オートマウスレイヤー**（トラックボールとトラックパッドで別々）: しきい値 = 200ms 以内の動きの合計（|dx|+|dy|）がこれを越えたら入る（0 = 少しでも動けば）。「打った直後は入らない」と「文字のキーですぐ戻る」は文字などのキーだけを数える（修飾キー・レイヤーのキー・クリックは数えない）。クリックのキーを押している間は戻らず、押した時と離した時から数え直す。使い道がスクロールの時は入らない（今の ZMK の設定でもレイヤー6の上書きでは temp_layer を通らない）。
 - **知らせ**: EV_INPUT は間（既定と最短 16ms）の分を足し合わせて送る（スティックは最後の値）。EV_STATUS は中身が変わった時だけ（起動からの時間は比べない）、命令の後と tick で見る。EV_KEY・EV_ENCODER はすぐ送る。EV_LOG は 251 文字まで。EV_LOG の時刻は HAL の `now_ms`（無ければ芯が最後に受け取った時刻）。
 - **HELLO の機能の印**: TABLES と TELEMETRY はいつも立つ。KEYMAP・LAYER_EDIT・BLUETOOTH は HAL に関数があれば立つ。残りは `hal.caps`。
-- **練習の相手の behavior**: kp mt lt mo tog to sl sk trans none mkp msc mmv bt out sys_reset bootloader caps_word key_repeat conic_macro conic_tap_dance conic_mod_morph conic_aim conic_boost（この順が番号）。keymap の `&m_paren` などは `conic_macro`（param1 = マクロの位置）にした。
+- **練習の相手の behavior**（名前は実機と同じ devicetree のノード名・この順が index）: key_press key_toggle transparent none mod_tap layer_tap grave_escape sticky_key sticky_layer momentary_layer toggle_layer to_layer sysreset bootload bluetooth output caps_word key_repeat mouse_key_press mouse_move mouse_scroll studio_unlock conic_aim conic_boost conic_enc conic_sl、続けて打鍵の conic の behavior の仮の名前 conic_macro conic_tap_dance conic_mod_morph conic_mod_tap conic_layer_tap（ZMK の側の名前が決まったら合わせる）。id は実機の local id と同じく続き番号にせず、0x20 から 5 ずつ飛ばした（key_press = 0x20 … conic_layer_tap = 0xB6）。一覧と `CONIC_SIM_BEH_*` は `tools/keymap_to_c.py` が `sim/gen/sim_behaviors.h` に作る。keymap の `&m_paren` などは `conic_macro`（param1 = マクロの位置）にした。
+- **behavior の id の確かめ方**: 「その id があるか」で確かめる（KM_SET と表の中の binding。無ければ OUT_OF_RANGE）。芯は `conic_init` の時に HAL の `behavior_info(index)` を `behavior_count` まで回して id を写して持つ（最大 64 個。`conic_core` が 128 バイト増える。失敗する index は飛ばす）。64 個を越えたら写さず、確かめる度に HAL を回す。HAL は変えていない。`behavior_count` は「index の数」として使う（KM_BEHAVIORS の total と、回す上限）。
 
 ## テスト
 

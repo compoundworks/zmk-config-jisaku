@@ -112,14 +112,43 @@ static int64_t read_scalar(const uint8_t *p, uint8_t type) {
     }
 }
 
-static int behavior_total(const conic_core *c) {
-    if (!c->hal || !c->hal->behavior_count) return -1;
-    return c->hal->behavior_count(c->hal->ctx);
+void conic_behaviors_refresh(conic_core *c) {
+    c->behavior_ids_valid = false;
+    c->behavior_id_count = 0;
+    if (!c->hal || !c->hal->behavior_count || !c->hal->behavior_info) return;
+    int total = c->hal->behavior_count(c->hal->ctx);
+    if (total < 0) return;
+    uint8_t n = 0;
+    for (int i = 0; i < total && i <= 0xFFFF; i++) {
+        conic_behavior_info bi;
+        memset(&bi, 0, sizeof(bi));
+        if (c->hal->behavior_info(c->hal->ctx, (uint16_t)i, &bi) < 0) continue; /* 欠けている index は飛ばす */
+        if (n >= CONIC_BEHAVIOR_CACHE) return;                                   /* 入り切らない: 写さない */
+        c->behavior_ids[n++] = bi.id;
+    }
+    c->behavior_id_count = n;
+    c->behavior_ids_valid = true;
+}
+
+bool conic_behavior_exists(const conic_core *c, uint16_t id) {
+    if (!c->hal || !c->hal->behavior_count || !c->hal->behavior_info) return true;
+    if (c->behavior_ids_valid) {
+        for (uint8_t i = 0; i < c->behavior_id_count; i++) {
+            if (c->behavior_ids[i] == id) return true;
+        }
+        return false;
+    }
+    int total = c->hal->behavior_count(c->hal->ctx);
+    for (int i = 0; i < total && i <= 0xFFFF; i++) {
+        conic_behavior_info bi;
+        memset(&bi, 0, sizeof(bi));
+        if (c->hal->behavior_info(c->hal->ctx, (uint16_t)i, &bi) >= 0 && bi.id == id) return true;
+    }
+    return false;
 }
 
 static int check_fields(const conic_core *c, const conic_table_desc *t, const uint8_t *base, int parent, size_t len,
                         const uint8_t *entry) {
-    int behaviors = behavior_total(c);
     for (int fi = 0; fi < t->field_count; fi++) {
         const conic_field_desc *f = &conic_field_descs[t->field_first + fi];
         if (f->parent != parent) continue;
@@ -138,7 +167,7 @@ static int check_fields(const conic_core *c, const conic_table_desc *t, const ui
                 if (st) return st;
             } else if (f->type == CONIC_FT_BINDING) {
                 uint16_t beh = conic_get_u16(p);
-                if (beh != CONIC_BEHAVIOR_NONE && behaviors >= 0 && beh >= behaviors) return CONIC_ST_OUT_OF_RANGE;
+                if (beh != CONIC_BEHAVIOR_NONE && !conic_behavior_exists(c, beh)) return CONIC_ST_OUT_OF_RANGE;
             } else {
                 int64_t v = read_scalar(p, f->type);
                 if (v < f->min || v > f->max) return CONIC_ST_OUT_OF_RANGE;
@@ -436,6 +465,7 @@ void conic_init(conic_core *c, const conic_hal *hal, const conic_board_defaults 
         conic_pointing_reset(c, (uint8_t)d);
     }
     c->telem_interval = 16;
+    conic_behaviors_refresh(c);
     conic_on_layer_order_changed(c);
     conic_load(c);
 }

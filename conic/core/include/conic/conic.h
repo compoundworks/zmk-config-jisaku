@@ -221,6 +221,9 @@ typedef struct {
 typedef void (*conic_param_listener)(void *ctx, uint16_t id, int32_t value);
 
 #define CONIC_MAX_LISTENERS 4
+#ifndef CONIC_BEHAVIOR_CACHE
+#define CONIC_BEHAVIOR_CACHE 64
+#endif
 
 typedef struct conic_core {
     const conic_hal *hal;
@@ -265,6 +268,12 @@ typedef struct conic_core {
 
     /* 直前の頼み（同じ seq が続けて来たら、実行せずに前の返事を送り直す。返事の中身は resp に残っている） */
     struct { bool valid; uint8_t seq, op, status; uint16_t req_crc, resp_len; } last_req;
+
+    /* behavior の id の写し（behavior_info を index で回して集めた物）。数が CONIC_BEHAVIOR_CACHE を越えたら
+     * 写さず、確かめる度に HAL を回す */
+    uint16_t behavior_ids[CONIC_BEHAVIOR_CACHE];
+    uint8_t behavior_id_count;
+    bool behavior_ids_valid;
 } conic_core;
 
 typedef struct {
@@ -316,6 +325,10 @@ int conic_table_reset(conic_core *c, uint8_t table, uint16_t index); /* 板の�
 int conic_table_get_saved(conic_core *c, uint8_t table, uint16_t index, const uint8_t **data);
 bool conic_table_is_empty_entry(uint8_t table, const uint8_t *data, size_t len); /* 定義の空の1件と同じか */
 conic_binding conic_read_binding(const uint8_t *p);
+/* その behavior の id があるか（HAL に behavior_count・behavior_info が無ければ、確かめずに true） */
+bool conic_behavior_exists(const conic_core *c, uint16_t id);
+/* behavior の id の写しを作り直す（conic_init の中で呼ぶ。behavior の並びが変わる事は普通は無い） */
+void conic_behaviors_refresh(conic_core *c);
 void conic_write_binding(uint8_t *p, const conic_binding *b);
 /* スティックのキー入力の割り当て（表8）。layer はレイヤーの id。空なら false */
 bool conic_stick_key_binding(const conic_core *c, uint8_t layer, uint8_t dir, conic_binding *out);

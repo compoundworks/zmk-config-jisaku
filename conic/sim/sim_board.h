@@ -15,18 +15,9 @@ typedef struct {
     const char *name;
 } conic_sim_behavior;
 
-#define CONIC_SIM_BEHAVIOR_COUNT 24
-#define CONIC_SIM_BEH_KP 0
-#define CONIC_SIM_BEH_MT 1
-#define CONIC_SIM_BEH_LT 2
-#define CONIC_SIM_BEH_MO 3
-#define CONIC_SIM_BEH_TOG 4
-#define CONIC_SIM_BEH_TO 5
-#define CONIC_SIM_BEH_TRANS 8
-#define CONIC_SIM_BEH_NONE 9
-#define CONIC_SIM_BEH_MKP 10
-#define CONIC_SIM_BEH_AIM 22
-#define CONIC_SIM_BEH_BOOST 23
+#include "gen/sim_behaviors.h" /* CONIC_SIM_BEHAVIOR_COUNT と CONIC_SIM_BEH_*（名前は実機の devicetree のノード名） */
+#define CONIC_SIM_BEH_AIM CONIC_SIM_BEH_CONIC_AIM
+#define CONIC_SIM_BEH_BOOST CONIC_SIM_BEH_CONIC_BOOST
 
 extern const conic_sim_behavior conic_sim_behaviors[CONIC_SIM_BEHAVIOR_COUNT];
 extern const uint8_t conic_sim_default_layer_count;

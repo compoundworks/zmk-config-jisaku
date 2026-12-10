@@ -209,7 +209,10 @@ TEST(km_behaviors_pages_with_names) {
         size_t pos = 3;
         for (int i = 0; i < r.data[2]; i++) {
             uint8_t len = r.data[pos + 3];
-            if (len == 2 && !memcmp(r.data + pos + 4, "kp", 2)) saw_kp = true;
+            if (len == 9 && !memcmp(r.data + pos + 4, "key_press", 9)) {
+                saw_kp = true;
+                CHECK_EQ(conic_get_u16(r.data + pos), CONIC_SIM_BEH_KP);
+            }
             if (len == 11 && !memcmp(r.data + pos + 4, "conic_macro", 11)) saw_macro = true;
             pos += 4u + len;
         }
@@ -839,4 +842,44 @@ TEST(ev_log_uses_hal_time) {
     t_drain(s);
     CHECK_EQ(t_count_events(CONIC_OP_EV_LOG), 1);
     CHECK_EQ(conic_get_u32(t_events[0].data), 12345);
+}
+
+/* ---------------------------------------------------------------- behavior の id は続き番号でない */
+
+TEST(behavior_ids_are_checked_by_existence_not_by_count) {
+    conic_sim *s = t_sim();
+    /* 練習の相手の id は 0x20 から 5 ずつ: 数（31）より大きい id もある・間の id は無い */
+    CHECK(CONIC_SIM_BEH_CONIC_LAYER_TAP > CONIC_SIM_BEHAVIOR_COUNT);
+    CHECK(conic_behavior_exists(&s->core, CONIC_SIM_BEH_CONIC_LAYER_TAP));
+    CHECK(!conic_behavior_exists(&s->core, CONIC_SIM_BEH_KP + 1));
+    CHECK(!conic_behavior_exists(&s->core, 0));
+    CHECK(s->core.behavior_ids_valid);
+    CHECK_EQ(s->core.behavior_id_count, CONIC_SIM_BEHAVIOR_COUNT);
+    uint8_t w[13] = {0, 0, 1};
+    conic_binding b = {CONIC_SIM_BEH_CONIC_LAYER_TAP, 1, 0x70004};
+    conic_write_binding(w + 3, &b);
+    CHECK_EQ(t_request(s, CONIC_OP_KM_SET, w, 13, NULL), CONIC_ST_OK);
+    b.behavior = CONIC_SIM_BEH_KP + 1; /* 数より小さいが、無い id */
+    conic_write_binding(w + 3, &b);
+    CHECK_EQ(t_request(s, CONIC_OP_KM_SET, w, 13, NULL), CONIC_ST_OUT_OF_RANGE);
+    /* 表の中の binding も同じ */
+    uint8_t td[CONIC_TABLE_TAP_DANCE_ENTRY_MAX];
+    memset(td, 0, sizeof(td));
+    conic_binding t1 = {CONIC_SIM_BEH_CONIC_MOD_TAP, 0x700E1, 0x70004};
+    conic_write_binding(td, &t1);
+    conic_write_binding(td + 10, &t1);
+    conic_write_binding(td + 20, &t1);
+    uint8_t req[3 + CONIC_TABLE_TAP_DANCE_ENTRY_MAX] = {CONIC_TABLE_TAP_DANCE, 3, 0};
+    memcpy(req + 3, td, sizeof(td));
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_SET, req, sizeof(req), NULL), CONIC_ST_OK);
+    t1.behavior = 3;
+    conic_write_binding(req + 3, &t1);
+    CHECK_EQ(t_request(s, CONIC_OP_TABLE_SET, req, sizeof(req), NULL), CONIC_ST_OUT_OF_RANGE);
+}
+
+TEST(behavior_check_without_cache_asks_hal) {
+    conic_sim *s = t_sim();
+    s->core.behavior_ids_valid = false; /* 写しに入り切らなかった時と同じ道 */
+    CHECK(conic_behavior_exists(&s->core, CONIC_SIM_BEH_MKP));
+    CHECK(!conic_behavior_exists(&s->core, CONIC_SIM_BEH_MKP + 2));
 }

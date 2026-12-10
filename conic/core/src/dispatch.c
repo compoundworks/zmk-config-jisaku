@@ -318,10 +318,9 @@ static int op_km_set(conic_core *c, const conic_packet *p, size_t *n) {
     if (cnt == 0 || cnt > KM_MAX || p->len != 3 + 10u * cnt) return CONIC_ST_BAD_ARGS;
     if (start + cnt > CONIC_KEY_COUNT) return CONIC_ST_OUT_OF_RANGE;
     if (!conic_layer_exists(c, layer)) return CONIC_ST_NOT_FOUND; /* layer はレイヤーの id */
-    int bc = c->hal->behavior_count ? c->hal->behavior_count(c->hal->ctx) : -1;
     for (uint8_t i = 0; i < cnt; i++) {
         conic_binding b = conic_read_binding(p->payload + 3 + 10 * i);
-        if (b.behavior != CONIC_BEHAVIOR_NONE && bc >= 0 && b.behavior >= bc) return CONIC_ST_OUT_OF_RANGE;
+        if (b.behavior != CONIC_BEHAVIOR_NONE && !conic_behavior_exists(c, b.behavior)) return CONIC_ST_OUT_OF_RANGE;
     }
     for (uint8_t i = 0; i < cnt; i++) {
         conic_binding b = conic_read_binding(p->payload + 3 + 10 * i);
