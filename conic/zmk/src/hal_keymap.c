@@ -292,11 +292,12 @@ static uint8_t class_of(const struct zmk_behavior_binding *b) {
         return CONIC_KEY_CLASS_MOUSE;
     }
     if (strcmp(n, "momentary_layer") == 0 || strcmp(n, "layer_tap") == 0 ||
-        strcmp(n, "toggle_layer") == 0 || strcmp(n, "to_layer") == 0 ||
+        strcmp(n, "conic_layer_tap") == 0 || strcmp(n, "toggle_layer") == 0 || strcmp(n, "to_layer") == 0 ||
         strcmp(n, "sticky_layer") == 0) {
         return CONIC_KEY_CLASS_LAYER;
     }
-    if (strcmp(n, "conic_aim") == 0 || strcmp(n, "conic_boost") == 0) {
+    if (strcmp(n, "conic_aim") == 0 || strcmp(n, "conic_boost") == 0 ||
+        strcmp(n, "conic_aim_tap") == 0 || strcmp(n, "conic_boost_tap") == 0) {
         return CONIC_KEY_CLASS_MODIFIER;
     }
     if (strcmp(n, "key_press") == 0) {

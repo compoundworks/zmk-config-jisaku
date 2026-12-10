@@ -1,0 +1,53 @@
+/*
+ * Conic typing behaviors (conic/zmk/src/typing_*.c). Included from conic_behaviors.dtsi (or
+ * directly from a keymap after <behaviors.dtsi>). Their settings live in the conic tables
+ * (README.md 表1〜6) and can be changed at run time from the Conic app.
+ *
+ * Node names = behavior names the app sees (KM_BEHAVIORS), matching the simulator's names.
+ * Hold-taps: table 3 entry `conic-hold-tap` (0 = mod-tap, 1 = layer-tap, 2 = AIM / boost) and
+ * table 4 per key. The devicetree times below are used only until the core is ready (~0.1 s) and
+ * are the board defaults of table 3 (= the old &mt / &lt of config/jisaku.keymap).
+ * ZMK's own &mt / &lt stay as they are (still offered by ZMK Studio); the keymap uses these.
+ * The AIM / boost hold-taps are in conic_typing_pointer.dtsi (they need &conic_aim / &conic_boost).
+ */
+#include <dt-bindings/zmk/keys.h>
+
+/ {
+    behaviors {
+        conic_mod_tap: conic_mod_tap {
+            compatible = "conic,behavior-hold-tap";
+            #binding-cells = <2>;
+            conic-hold-tap = <0>;
+            flavor = "balanced";
+            tapping-term-ms = <200>;
+            quick-tap-ms = <150>;
+            bindings = <&kp>, <&kp>;
+            display-name = "Conic mod-tap";
+        };
+        conic_layer_tap: conic_layer_tap {
+            compatible = "conic,behavior-hold-tap";
+            #binding-cells = <2>;
+            conic-hold-tap = <1>;
+            flavor = "tap-preferred";
+            tapping-term-ms = <200>;
+            quick-tap-ms = <150>;
+            bindings = <&mo>, <&kp>;
+            display-name = "Conic layer-tap";
+        };
+        conic_macro: conic_macro {
+            compatible = "conic,behavior-macro";
+            #binding-cells = <1>;
+            display-name = "Conic macro";
+        };
+        conic_tap_dance: conic_tap_dance {
+            compatible = "conic,behavior-tap-dance";
+            #binding-cells = <1>;
+            display-name = "Conic tap dance";
+        };
+        conic_mod_morph: conic_mod_morph {
+            compatible = "conic,behavior-mod-morph";
+            #binding-cells = <1>;
+            display-name = "Conic mod-morph";
+        };
+    };
+};

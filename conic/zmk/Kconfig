@@ -122,6 +122,53 @@ config CONIC_SLEEP_DEFAULT_MIN
 	default 30
 	depends on CONIC_SLEEP
 
+menuconfig CONIC_TYPING
+	bool "Typing behaviors from the conic tables (combos, hold-tap, tap-dance, mod-morph, macros)"
+	default y
+	depends on CONIC_CORE && CONIC_KEY_LISTENER
+	help
+	  Copies of ZMK's combo / hold-tap / tap-dance / mod-morph / macro that read their
+	  settings from the conic tables 1-6 at run time (src/typing_*.c, NOTES.md
+	  "打鍵のふるまい"). Combos are read from table 1 only (remove the devicetree
+	  zmk,combos, or both fire).
+
+if CONIC_TYPING
+
+config CONIC_TYPING_WRAP_TABLE_CHANGED
+	bool "Hook the core's table_changed by wrapping the HAL (see typing_common.c)"
+	default y
+
+config CONIC_TYPING_COMBO_MAX_PRESSED
+	int "Maximum number of combos held at the same time"
+	default 4
+
+config CONIC_TYPING_HOLD_TAP_MAX_HELD
+	int "Maximum number of hold-taps held at the same time"
+	default 10
+
+config CONIC_TYPING_HOLD_TAP_MAX_CAPTURED_EVENTS
+	int "Events captured while a hold-tap is undecided"
+	default 40
+
+config CONIC_TYPING_TAP_DANCE_MAX_HELD
+	int "Maximum number of tap-dances running at the same time"
+	default 10
+
+config CONIC_TYPING_MACRO_QUEUE
+	int "Macros waiting to run (a macro is dropped whole when this is full)"
+	default 8
+
+config CONIC_TYPING_MACRO_MAX_HELD
+	int "Keys a running macro may hold down (PRESS steps and the press of a TAP)"
+	default 16
+
+config CONIC_TYPING_TEST
+	bool "Test-only behavior conic,behavior-test-table (writes tables from the keymap)"
+	help
+	  For conic/zmk/tests only. Never enable on the keyboard.
+
+endif # CONIC_TYPING
+
 module = CONIC
 module-str = conic
 source "subsys/logging/Kconfig.template.log_config"

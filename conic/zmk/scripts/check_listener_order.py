@@ -17,6 +17,9 @@ PREFIX = "zmk_event_sub_"
 EVENT = "zmk_position_state_changed"
 CONIC = "conic_keys"
 MUST_FOLLOW = ("behavior_hold_tap", "combo", "keymap")
+# conic typing (src/typing_*.c): the same relative order as ZMK's hold-tap -> combo -> tap-dance,
+# all after conic_keys and before keymap (each only if it is linked)
+TYPING_CHAIN = ("conic_keys", "conic_hold_tap", "conic_combo", "conic_tap_dance", "keymap")
 
 
 def main() -> int:
@@ -58,6 +61,14 @@ def main() -> int:
                 ok = False
             else:
                 report.append(f"ok: {CONIC} (#{ci}) before {other} (#{order.index(other)})")
+
+    chain = [m for m in TYPING_CHAIN if m in order]
+    for a_mod, b_mod in zip(chain, chain[1:]):
+        if order.index(a_mod) > order.index(b_mod):
+            report.append(f"FAIL: {a_mod} (#{order.index(a_mod)}) is after {b_mod} (#{order.index(b_mod)})")
+            ok = False
+        else:
+            report.append(f"ok: {a_mod} before {b_mod}")
 
     text = "\n".join(report) + "\n"
     if args.out:

@@ -1,0 +1,7 @@
+# Conic: Tap dance from the conic table 5 (src/typing_tap_dance.c). param1 = table index.
+
+description: "Tap dance from the conic table 5 (src/typing_tap_dance.c). param1 = table index."
+
+compatible: "conic,behavior-tap-dance"
+
+include: one_param.yaml

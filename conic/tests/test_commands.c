@@ -234,7 +234,7 @@ TEST(km_get_matches_keymap_and_set_works) {
     CHECK_EQ(q.behavior, CONIC_SIM_BEH_KP);
     CHECK_EQ(q.param1, 0x70014); /* Q */
     conic_binding lt = conic_read_binding(r.data + 3 + 10);
-    CHECK_EQ(lt.behavior, CONIC_SIM_BEH_LT);
+    CHECK_EQ(lt.behavior, CONIC_SIM_BEH_CONIC_LAYER_TAP);
     CHECK_EQ(lt.param1, 1);
     /* 最後まで: 50 から 24 個頼むと 12 個 */
     b[1] = 50;

@@ -1,0 +1,7 @@
+# Conic: TEST ONLY (CONFIG_CONIC_TYPING_TEST): writes conic tables from the keymap. param1 = scenario.
+
+description: "TEST ONLY (CONFIG_CONIC_TYPING_TEST): writes conic tables from the keymap. param1 = scenario."
+
+compatible: "conic,behavior-test-table"
+
+include: one_param.yaml

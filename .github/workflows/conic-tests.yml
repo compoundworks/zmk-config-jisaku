@@ -42,6 +42,12 @@ jobs:
           ZMK_EXTRA_MODULES: .
           ZMK_TESTS_VERBOSE: "1"
         run: zmk/app/run-test.sh conic/zmk/tests
+      - name: Compare typing defaults (ZMK's own behaviors vs conic's, same events)
+        if: ${{ always() }}
+        run: |
+          # conic/zmk/tests/typing-default-zmk and typing-default-conic press the same keys; the
+          # HID records must be identical (independent of the expected snapshot both are checked against)
+          diff -u build/tests/typing-default-zmk/keycode_events.log build/tests/typing-default-conic/keycode_events.log
       - name: Archive logs
         if: ${{ always() }}
         uses: actions/upload-artifact@v4

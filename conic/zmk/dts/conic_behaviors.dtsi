@@ -1,6 +1,9 @@
 /*
  * Conic behaviors (conic/zmk). Included from the keymap.
  */
+
+/* typing behaviors from the conic tables (combos are not devicetree nodes; &mt / &lt switched) */
+#include "conic_typing.dtsi"
 / {
     behaviors {
         conic_aim: conic_aim {
@@ -26,3 +29,6 @@
         };
     };
 };
+
+/* typing: hold for AIM / boost, tap for a key (needs the nodes above) */
+#include "conic_typing_pointer.dtsi"

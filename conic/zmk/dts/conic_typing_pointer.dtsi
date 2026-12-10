@@ -1,0 +1,28 @@
+/*
+ * Conic: hold for AIM (slow pointer, &conic_aim) / boost (fast pointer, &conic_boost), tap for a
+ * key. `&conic_aim_tap 0 KEY` / `&conic_boost_tap 0 KEY` (param1 is not used by the hold side).
+ * Settings: conic table 3 entry 2 (shared by both) and table 4 per key (src/typing_hold_tap.c).
+ * Included at the end of conic_behaviors.dtsi, after &conic_aim / &conic_boost.
+ */
+/ {
+    behaviors {
+        conic_aim_tap: conic_aim_tap {
+            compatible = "conic,behavior-hold-tap";
+            #binding-cells = <2>;
+            conic-hold-tap = <2>;
+            flavor = "hold-preferred";
+            tapping-term-ms = <200>;
+            bindings = <&conic_aim>, <&kp>;
+            display-name = "Conic AIM-tap";
+        };
+        conic_boost_tap: conic_boost_tap {
+            compatible = "conic,behavior-hold-tap";
+            #binding-cells = <2>;
+            conic-hold-tap = <2>;
+            flavor = "hold-preferred";
+            tapping-term-ms = <200>;
+            bindings = <&conic_boost>, <&kp>;
+            display-name = "Conic boost-tap";
+        };
+    };
+};

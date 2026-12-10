@@ -21,16 +21,13 @@
 #include <dt-bindings/zmk/pointing.h>
 #include <conic_behaviors.dtsi>
 
-&lt {
-    tapping-term-ms = <200>;
-    quick-tap-ms = <150>;
-};
-
-&mt {
-    flavor = "balanced";
-    tapping-term-ms = <200>;
-    quick-tap-ms = <150>;
-};
+/*
+ * &conic_mod_tap / &conic_layer_tap / コンボ / マクロは 2026-12-10 から conic の物（conic/zmk/dts/conic_typing.dtsi・src/typing_*.c）。
+ * 設定は conic の表（表1 コンボ・表2 マクロ・表3 長押しの型・表4 キーごとの時間）にあり、Conic のアプリでその場で変えられる。
+ * 前の &mt（balanced 200ms・quick-tap 150ms）・&lt（tap-preferred 200ms・quick-tap 150ms）は表3の既定（0 = &conic_mod_tap・1 = &conic_layer_tap）と同じ。
+ * 下の macros と combos は ZMK では動かさない（status = "disabled"）。表の既定の元として残している
+ * （conic/zmk/scripts/board_defaults_to_c.py と conic/tools/keymap_to_c.py が読む）。ここを変えたら両方を作り直す。
+ */
 
 / {
     behaviors {
@@ -57,16 +54,19 @@
         /* () を打って間に戻る（Keyball の MACRO_PAREN） */
         m_paren: m_paren {
             compatible = "zmk,behavior-macro";
+            status = "disabled"; /* conic の表2 が動かす */
             #binding-cells = <0>;
             bindings = <&kp LPAR &kp RPAR &kp LEFT>;
         };
         m_square: m_square {
             compatible = "zmk,behavior-macro";
+            status = "disabled"; /* conic の表2 が動かす */
             #binding-cells = <0>;
             bindings = <&kp LBKT &kp RBKT &kp LEFT>;
         };
         m_dquote: m_dquote {
             compatible = "zmk,behavior-macro";
+            status = "disabled"; /* conic の表2 が動かす */
             #binding-cells = <0>;
             bindings = <&kp DQT &kp DQT &kp LEFT>;
         };
@@ -76,6 +76,7 @@
        D F（やり直し）は F D（削除）と同じ2つのキーで、Keyball でも先に書いた削除しか出ていなかったので入れていない */
     combos {
         compatible = "zmk,combos";
+        status = "disabled"; /* conic の表1 が動かす */
         combo_esc {
             timeout-ms = <50>;
             key-positions = <20 21>;
@@ -99,10 +100,10 @@
         base_layer {
             display-name = "基本（大西配列）";
             bindings = <
-  &kp Q                  &lt 1 ESC              &kp L                  &kp U                  &kp COMMA              &lt 3 SEMI             &kp DOT                  &kp F                  &kp W                  &kp R                  &kp Y                  &kp P
+  &kp Q                  &conic_layer_tap 1 ESC              &kp L                  &kp U                  &kp COMMA              &conic_layer_tap 3 SEMI             &kp DOT                  &kp F                  &kp W                  &kp R                  &kp Y                  &kp P
   &kp TAB                &kp E                  &kp I                  &kp A                  &kp O                  &kp MINUS              &mkp MB3                 &kp K                  &kp T                  &kp N                  &kp S                  &kp H                  &kp BSPC
-  &kp LSHFT              &kp Z                  &lt 1 X                &kp C                  &kp V                  &kp BSPC               &kp DEL                  &kp ESC                &kp G                  &kp D                  &lt 6 M                &kp J                  &kp B                  &kp ENTER
-  &kp LGUI               &kp LSHFT              &kp LCTRL              &kp LALT               &mt LGUI LANG2         &lt 5 TAB              &lt 4 SPACE              &lt 2 LANG1            &lt 1 ENTER            &kp RSHFT              &mkp MB1               &mkp MB3               &mkp MB2
+  &kp LSHFT              &kp Z                  &conic_layer_tap 1 X                &kp C                  &kp V                  &kp BSPC               &kp DEL                  &kp ESC                &kp G                  &kp D                  &conic_layer_tap 6 M                &kp J                  &kp B                  &kp ENTER
+  &kp LGUI               &kp LSHFT              &kp LCTRL              &kp LALT               &conic_mod_tap LGUI LANG2         &conic_layer_tap 5 TAB              &conic_layer_tap 4 SPACE              &conic_layer_tap 2 LANG1            &conic_layer_tap 1 ENTER            &kp RSHFT              &mkp MB1               &mkp MB3               &mkp MB2
   &kp LC(LEFT)           &kp LC(DOWN)           &kp LC(RIGHT)          &kp LC(UP)             &kp LG(SPACE)            &kp RIGHT              &kp UP                 &kp LEFT               &kp DOWN               &kp ENTER
             >;
             sensor-bindings = <&conic_enc 0 &conic_enc 1>;
@@ -111,8 +112,8 @@
         lower_layer {
             display-name = "数字・記号";
             bindings = <
-  &trans                 &kp Q                  &kp LBKT               &kp N1                 &kp N2                 &kp N3                 &trans                   &m_paren               &m_dquote              &kp INT3               &kp EQUAL              &kp UNDER
-  &trans                 &kp D                  &kp SEMI               &kp N4                 &kp N5                 &kp N6                 &trans                   &m_paren               &m_square              &kp KP_PLUS            &kp KP_MULTIPLY        &kp BSPC               &trans
+  &trans                 &kp Q                  &kp LBKT               &kp N1                 &kp N2                 &kp N3                 &trans                   &conic_macro 0             &conic_macro 2             &kp INT3               &kp EQUAL              &kp UNDER
+  &trans                 &kp D                  &kp SEMI               &kp N4                 &kp N5                 &kp N6                 &trans                   &conic_macro 0             &conic_macro 1             &kp KP_PLUS            &kp KP_MULTIPLY        &kp BSPC               &trans
   &trans                 &kp LGUI               &kp SQT                &kp N7                 &kp N8                 &kp N9                 &trans                   &trans                 &kp EXCL               &kp QMARK              &kp FSLH               &kp LC(LS(LA(Q)))      &kp MINUS              &trans
   &trans                 &trans                 &trans                 &kp KP_COMMA           &kp N0                 &kp DOT                &trans                   &trans                 &trans                 &kp QMARK              &trans                 &trans                 &trans
   &trans                 &trans                 &trans                 &trans                 &trans                   &trans                 &trans                 &trans                 &trans                 &trans

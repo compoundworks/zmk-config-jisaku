@@ -1,0 +1,7 @@
+# Conic: Mod-morph from the conic table 6 (src/typing_mod_morph.c). param1 = table index.
+
+description: "Mod-morph from the conic table 6 (src/typing_mod_morph.c). param1 = table index."
+
+compatible: "conic,behavior-mod-morph"
+
+include: one_param.yaml

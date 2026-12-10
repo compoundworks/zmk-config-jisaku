@@ -1,0 +1,53 @@
+# Conic: hold-tap whose flavor and times come from the conic tables 3 / 4 (src/typing_hold_tap.c).
+# The properties are those of ZMK's zmk,behavior-hold-tap (so an existing hold-tap node such as
+# &mt can be switched over by changing only its compatible). flavor / tapping-term-ms /
+# quick-tap-ms / require-prior-idle-ms are only used until the conic core is ready (~0.1 s after
+# boot); after that table 3 entry `conic-hold-tap` (and table 4 per key) decide.
+
+description: Conic hold-tap (settings from the conic tables)
+
+compatible: "conic,behavior-hold-tap"
+
+include: two_param.yaml
+
+properties:
+  conic-hold-tap:
+    type: int
+    required: true
+    description: Entry of the conic table 3 (hold_tap) this instance reads (0..7).
+  bindings:
+    type: phandles
+    required: true
+  tapping-term-ms:
+    type: int
+    default: 200
+  quick-tap-ms:
+    type: int
+    default: -1
+  global-quick-tap:
+    type: boolean
+    deprecated: true
+  require-prior-idle-ms:
+    type: int
+    default: -1
+  flavor:
+    type: string
+    required: false
+    default: "hold-preferred"
+    enum:
+      - "hold-preferred"
+      - "balanced"
+      - "tap-preferred"
+      - "tap-unless-interrupted"
+  hold-while-undecided:
+    type: boolean
+  hold-while-undecided-linger:
+    type: boolean
+  retro-tap:
+    type: boolean
+  hold-trigger-key-positions:
+    type: array
+    required: false
+    default: []
+  hold-trigger-on-release:
+    type: boolean

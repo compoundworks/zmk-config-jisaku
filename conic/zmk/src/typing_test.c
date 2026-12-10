@@ -1,0 +1,201 @@
+/*
+ * TEST ONLY (CONFIG_CONIC_TYPING_TEST, conic/zmk/tests/typing-*): `&conic_test N` writes conic
+ * table entries when pressed, the way the Conic app would (conic_table_set on the system
+ * workqueue), so the native tests can check that the typing behaviors follow the tables at run
+ * time. Never enable on the keyboard.
+ *
+ * Scenarios (param1):
+ *   1  table 3 #0 (&mt): tapping term 200 -> 400 (balanced, quick-tap 150)
+ *   2  table 1 #0: combo on keys 8+9 -> &kp X (was keys 20+21 -> ESC)
+ *   3  table 5 #0: tap1 &kp A, tap2 &kp B (term 0 = typing_tap_dance_term_ms)
+ *   4  table 6 #0: normal &kp C, Shift -> &kp D (mods LSFT|RSFT, enabled)
+ *   5  table 2 #5: TAP &kp E, CALL 6;  table 2 #6: TAP &kp F, CALL 7;  table 2 #7: TAP &kp G
+ *   6  table 4 #2: key 2 tapping term 400
+ *   7  table 1 #0: disabled
+ *   8  table 6 #0: normal &kp H, Shift -> &kp I
+ *   9  table 2 #8: PRESS &kp J, WAIT 300, RELEASE &kp J
+ *  10  table 2 #8: TAP &kp K
+ *  11  table 3 #0 (&mt): tap-preferred 400
+ */
+
+#define DT_DRV_COMPAT conic_behavior_test_table
+
+#include <string.h>
+
+#include <zephyr/device.h>
+#include <zephyr/logging/log.h>
+
+#include <drivers/behavior.h>
+#include <dt-bindings/zmk/keys.h>
+#include <zmk/behavior.h>
+
+#include "conic_zmk_internal.h"
+#include "typing_internal.h"
+
+LOG_MODULE_DECLARE(conic, CONFIG_CONIC_LOG_LEVEL);
+
+#if DT_HAS_COMPAT_STATUS_OKAY(DT_DRV_COMPAT)
+
+static uint16_t kp_id(void) { return zmk_behavior_get_local_id("key_press"); }
+
+static void put_kp(uint8_t *p, uint32_t keycode) {
+    conic_binding b = {.behavior = kp_id(), .param1 = keycode, .param2 = 0};
+    conic_write_binding(p, &b);
+}
+
+static void put_empty(uint8_t *p) {
+    conic_binding b = {.behavior = CONIC_BEHAVIOR_NONE};
+    conic_write_binding(p, &b);
+}
+
+static void put16(uint8_t *p, uint16_t v) {
+    p[0] = v & 0xFF;
+    p[1] = v >> 8;
+}
+
+static void set(uint8_t table, uint16_t index, const uint8_t *d, size_t len) {
+    int st = conic_table_set(&conic_zmk_core, table, index, d, len);
+    LOG_INF("conic test: table %d #%d -> %d", table, index, st);
+}
+
+static void hold_tap(uint8_t flavor, uint16_t term) {
+    uint8_t d[CONIC_TABLE_HOLD_TAP_ENTRY_MAX] = {0};
+    d[CONIC_T_HOLD_TAP_FLAVOR_OFF] = flavor;
+    put16(d + CONIC_T_HOLD_TAP_TAPPING_TERM_MS_OFF, term);
+    put16(d + CONIC_T_HOLD_TAP_QUICK_TAP_MS_OFF, 150);
+    set(CONIC_TABLE_HOLD_TAP, 0, d, sizeof(d));
+}
+
+static void combo(uint8_t flags, uint8_t k0, uint8_t k1, uint32_t keycode) {
+    uint8_t d[CONIC_TABLE_COMBO_ENTRY_MAX];
+    memset(d, 0, sizeof(d));
+    d[CONIC_T_COMBO_FLAGS_OFF] = flags;
+    d[CONIC_T_COMBO_KEY_COUNT_OFF] = 2;
+    memset(d + CONIC_T_COMBO_KEYS_OFF, 0xFF, CONIC_COMBO_MAX_KEYS);
+    d[CONIC_T_COMBO_KEYS_OFF] = k0;
+    d[CONIC_T_COMBO_KEYS_OFF + 1] = k1;
+    put_kp(d + CONIC_T_COMBO_BINDING_OFF, keycode);
+    set(CONIC_TABLE_COMBO, 0, d, sizeof(d));
+}
+
+static void mod_morph(uint32_t normal, uint32_t morphed) {
+    uint8_t d[CONIC_TABLE_MOD_MORPH_ENTRY_MAX] = {0};
+    d[CONIC_T_MOD_MORPH_FLAGS_OFF] = CONIC_T_MOD_MORPH_FLAGS_ENABLED;
+    d[CONIC_T_MOD_MORPH_MODS_OFF] = 0x22;
+    put_kp(d + CONIC_T_MOD_MORPH_NORMAL_OFF, normal);
+    put_kp(d + CONIC_T_MOD_MORPH_MORPHED_OFF, morphed);
+    set(CONIC_TABLE_MOD_MORPH, 0, d, sizeof(d));
+}
+
+/* steps: {kind, keycode or ms or macro} */
+static void macro(uint16_t index, const uint32_t (*steps)[2], uint8_t n) {
+    uint8_t d[CONIC_TABLE_MACRO_ENTRY_MAX];
+    memset(d, 0, sizeof(d));
+    put16(d + CONIC_T_MACRO_WAIT_MS_OFF, 15);
+    put16(d + CONIC_T_MACRO_TAP_MS_OFF, 30);
+    d[CONIC_T_MACRO_STEP_COUNT_OFF] = n;
+    for (uint8_t i = 0; i < n; i++) {
+        uint8_t *st = d + CONIC_T_MACRO_STEPS_OFF + i * CONIC_T_MACRO_STEPS_STRIDE;
+        st[CONIC_T_MACRO_STEPS_KIND_OFF] = (uint8_t)steps[i][0];
+        uint8_t *bp = st + CONIC_T_MACRO_STEPS_BINDING_OFF;
+        if (steps[i][0] == CONIC_MACRO_STEP_WAIT || steps[i][0] == CONIC_MACRO_STEP_CALL) {
+            conic_binding b = {.behavior = CONIC_BEHAVIOR_NONE, .param1 = steps[i][1]};
+            conic_write_binding(bp, &b);
+        } else {
+            put_kp(bp, steps[i][1]);
+        }
+    }
+    set(CONIC_TABLE_MACRO, index, d, CONIC_T_MACRO_STEPS_OFF + n * CONIC_T_MACRO_STEPS_STRIDE);
+}
+
+static void scenario(uint32_t n) {
+    switch (n) {
+    case 1:
+        hold_tap(CONIC_HOLD_TAP_FLAVOR_BALANCED, 400);
+        break;
+    case 2:
+        combo(CONIC_T_COMBO_FLAGS_ENABLED, 8, 9, X);
+        break;
+    case 3: {
+        uint8_t d[CONIC_TABLE_TAP_DANCE_ENTRY_MAX] = {0};
+        put_kp(d + CONIC_T_TAP_DANCE_TAP1_OFF, A);
+        put_kp(d + CONIC_T_TAP_DANCE_TAP2_OFF, B);
+        put_empty(d + CONIC_T_TAP_DANCE_TAP3_OFF);
+        set(CONIC_TABLE_TAP_DANCE, 0, d, sizeof(d));
+        break;
+    }
+    case 4:
+        mod_morph(C, D);
+        break;
+    case 5: {
+        static const uint32_t m5[][2] = {{CONIC_MACRO_STEP_TAP, E}, {CONIC_MACRO_STEP_CALL, 6}};
+        static const uint32_t m6[][2] = {{CONIC_MACRO_STEP_TAP, F}, {CONIC_MACRO_STEP_CALL, 7}};
+        static const uint32_t m7[][2] = {{CONIC_MACRO_STEP_TAP, G}};
+        macro(7, m7, 1);
+        macro(6, m6, 2);
+        macro(5, m5, 2);
+        break;
+    }
+    case 6: {
+        uint8_t d[CONIC_TABLE_KEY_TIMING_ENTRY_MAX] = {0};
+        put16(d + CONIC_T_KEY_TIMING_TAPPING_TERM_MS_OFF, 400);
+        set(CONIC_TABLE_KEY_TIMING, 2, d, sizeof(d));
+        break;
+    }
+    case 7:
+        combo(0, 8, 9, X);
+        break;
+    case 8:
+        mod_morph(H, I);
+        break;
+    case 9: {
+        static const uint32_t m8[][2] = {
+            {CONIC_MACRO_STEP_PRESS, J}, {CONIC_MACRO_STEP_WAIT, 300}, {CONIC_MACRO_STEP_RELEASE, J}};
+        macro(8, m8, 3);
+        break;
+    }
+    case 10: {
+        static const uint32_t m8[][2] = {{CONIC_MACRO_STEP_TAP, K}};
+        macro(8, m8, 1);
+        break;
+    }
+    case 11:
+        hold_tap(CONIC_HOLD_TAP_FLAVOR_TAP_PREFERRED, 400);
+        break;
+    default:
+        LOG_WRN("conic test: no scenario %d", n);
+        break;
+    }
+}
+
+static int on_pressed(struct zmk_behavior_binding *binding, struct zmk_behavior_binding_event e) {
+    ARG_UNUSED(e);
+    if (!conic_typing_ready()) {
+        LOG_ERR("conic test: core not ready");
+        return ZMK_BEHAVIOR_OPAQUE;
+    }
+    scenario(binding->param1);
+    return ZMK_BEHAVIOR_OPAQUE;
+}
+
+static int on_released(struct zmk_behavior_binding *binding, struct zmk_behavior_binding_event e) {
+    ARG_UNUSED(binding);
+    ARG_UNUSED(e);
+    return ZMK_BEHAVIOR_OPAQUE;
+}
+
+static const struct behavior_driver_api test_api = {
+    .binding_pressed = on_pressed,
+    .binding_released = on_released,
+#if IS_ENABLED(CONFIG_ZMK_BEHAVIOR_METADATA)
+    .get_parameter_metadata = zmk_behavior_get_empty_param_metadata,
+#endif
+};
+
+#define TEST_INST(n)                                                                               \
+    BEHAVIOR_DT_INST_DEFINE(n, NULL, NULL, NULL, NULL, POST_KERNEL,                                \
+                            CONFIG_KERNEL_INIT_PRIORITY_DEFAULT, &test_api);
+
+DT_INST_FOREACH_STATUS_OKAY(TEST_INST)
+
+#endif

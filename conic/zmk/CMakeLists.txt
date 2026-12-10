@@ -51,6 +51,21 @@ if(CONFIG_CONIC)
     )
   endif()
 
+  # Typing behaviors from the conic tables (NOTES.md "打鍵のふるまい"). Listener order matters:
+  # conic_keys (above) -> typing_hold_tap -> typing_combo -> typing_tap_dance, all before ZMK's
+  # (same relative order as ZMK's hold-tap -> combo -> tap-dance). Checked after the build.
+  if(CONFIG_CONIC_TYPING)
+    target_sources(app PRIVATE
+      ${CONIC_ZMK_DIR}/src/typing_hold_tap.c
+      ${CONIC_ZMK_DIR}/src/typing_combo.c
+      ${CONIC_ZMK_DIR}/src/typing_tap_dance.c
+      ${CONIC_ZMK_DIR}/src/typing_mod_morph.c
+      ${CONIC_ZMK_DIR}/src/typing_macro.c
+      ${CONIC_ZMK_DIR}/src/typing_common.c
+    )
+    target_sources_ifdef(CONFIG_CONIC_TYPING_TEST app PRIVATE ${CONIC_ZMK_DIR}/src/typing_test.c)
+  endif()
+
   if(CONFIG_CONIC_SLEEP)
     target_sources(app PRIVATE ${CONIC_ZMK_DIR}/src/sleep.c)
   endif()

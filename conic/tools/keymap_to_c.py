@@ -26,8 +26,8 @@ ZMK_APP = Path(os.environ.get("ZMK_APP", str(Path.home() / "conic-fw" / "zmk" / 
 ZEPHYR = Path(os.environ.get("ZEPHYR_BASE", str(ZMK_APP.parent.parent / "zephyr")))
 
 # 練習の相手が答える behavior の一覧: (名前, keymap で使う名前, 引数の数)。
-# 名前は実機と同じ devicetree のノードの名前（右手の zephyr.dts）。conic_macro から下は打鍵の conic の behavior の
-# 仮の名前（ZMK の側を作っている人が決めたら合わせる）。
+# 名前は実機と同じ devicetree のノードの名前（右手の zephyr.dts）。conic_macro から下は打鍵の conic の behavior（
+# conic/zmk/dts/conic_typing.dtsi と同じ名前）。
 # id は実機の local id と同じく続き番号にしない（0x20 から 5 ずつ飛ばす）。芯が「その id があるか」で確かめる事を試すため
 BEHAVIORS = [
     ("key_press", "kp", 1), ("key_toggle", "kt", 1), ("transparent", "trans", 0), ("none", "none", 0),
@@ -41,6 +41,7 @@ BEHAVIORS = [
     ("conic_macro", "conic_macro", 1), ("conic_tap_dance", "conic_tap_dance", 1),
     ("conic_mod_morph", "conic_mod_morph", 1), ("conic_mod_tap", "conic_mod_tap", 2),
     ("conic_layer_tap", "conic_layer_tap", 2),
+    ("conic_aim_tap", "conic_aim_tap", 2), ("conic_boost_tap", "conic_boost_tap", 2),
 ]
 BEHAVIOR_ID_BASE, BEHAVIOR_ID_STEP = 0x20, 5
 BEH_ID = {label: BEHAVIOR_ID_BASE + BEHAVIOR_ID_STEP * i for i, (_, label, _) in enumerate(BEHAVIORS)}

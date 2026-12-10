@@ -1,0 +1,7 @@
+# Conic: Macro from the conic table 2 (src/typing_macro.c). param1 = table index.
+
+description: "Macro from the conic table 2 (src/typing_macro.c). param1 = table index."
+
+compatible: "conic,behavior-macro"
+
+include: one_param.yaml
