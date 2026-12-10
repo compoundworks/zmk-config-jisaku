@@ -289,10 +289,32 @@ snap_l = (tp(L_) + tp(A) + tp(L_) + [line("pressed", Q), line("pressed", W), lin
           + tp(L_)
           + tp(O_) + tp(O_) + tp(O_)
           + tp(O_) + tp(L_))
+# ZMK Studio needs a physical layout (app/src/physical_layouts.c BUILD_ASSERT): 8 x 8, the same
+# positions (row * 8 + column) through a row-major matrix transform
+PHYS_INC = "#include <dt-bindings/zmk/matrix_transform.h>\n#include <physical_layouts.dtsi>\n"
+PHYS_NODES = ("""    chosen {
+        zmk,physical-layout = &test_layout;
+    };
+
+    test_transform: test_transform {
+        compatible = "zmk,matrix-transform";
+        rows = <8>;
+        columns = <8>;
+        map = <""" + " ".join(f"RC({r},{c})" for r in range(8) for c in range(8)) + """>;
+    };
+
+    test_layout: test_layout {
+        compatible = "zmk,physical-layout";
+        display-name = "Test 8x8";
+        transform = <&test_transform>;
+        keys = """ + ", ".join(f"<&key_physical_attrs 100 100 {c * 100} {r * 100} 0 0 0>"
+                               for r in range(8) for c in range(8)) + """;
+    };
+""")
 write("conic-lock",
       keymap("conic lock = ZMK Studio's lock: KM_SET / TABLE_SET / REBOOT answer LOCKED until &studio_unlock, "
              "the Conic Link port closing locks again, security_lock = 0 lets everything through.",
-             "conic-lock", [lk], ev_l, conic_inc, TEST_NODE), CONF_LOCK, snap_l)
+             "conic-lock", [lk], ev_l, PHYS_INC + conic_inc, PHYS_NODES + TEST_NODE), CONF_LOCK, snap_l)
 
 # ------------------------------------------------------------------ a combo with a click key, counted once
 CONF_POINT = CONF_TEST + "CONFIG_ZMK_POINTING=y\n"
@@ -305,5 +327,6 @@ snap_k = ([line("pressed", W), line("pressed", R), line("released", W), line("re
 write("conic-keys-combo-click",
       keymap("conic_keys counts a key the conic combo raises again only once: after a combo with a click "
              "key fails and its keys are released, no click key is counted as held (auto-mouse layer can leave).",
-             "conic-keys-combo-click", [ck], ev_k, conic_inc, TEST_NODE), CONF_POINT, snap_k)
+             "conic-keys-combo-click", [ck], ev_k, "#include <dt-bindings/zmk/pointing.h>\n" + conic_inc, TEST_NODE),
+      CONF_POINT, snap_k)
 print("ok")

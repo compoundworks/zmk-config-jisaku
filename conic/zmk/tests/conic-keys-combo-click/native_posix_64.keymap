@@ -8,6 +8,7 @@
 #include <behaviors.dtsi>
 #include <dt-bindings/zmk/kscan_mock.h>
 
+#include <dt-bindings/zmk/pointing.h>
 #include <conic_typing.dtsi>
 
 / {
