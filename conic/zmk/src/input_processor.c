@@ -239,6 +239,11 @@ void conic_zmk_pointing_release_keys(void) {
             key_event(d, dir, false);
         }
     }
+    /* the core still thinks the stick's direction keys are held: forget them so that a stick
+     * still pushed presses its keys again (on the new layer) at the next sample */
+    if (conic_zmk_ready() && conic_zmk_on_sysq()) {
+        conic_stick_keys_forget(&conic_zmk_core);
+    }
 }
 
 void conic_zmk_pointing_emit(uint8_t dev, const conic_pointing_out *o) {

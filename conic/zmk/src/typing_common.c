@@ -32,6 +32,20 @@ int32_t conic_typing_param(uint16_t id) {
     return conic_typing_ready() ? conic_param(&conic_zmk_core, id) : 0;
 }
 
+int conic_typing_invoke(struct zmk_behavior_binding *binding, struct zmk_behavior_binding_event event,
+                        bool pressed) {
+    static uint8_t nest; /* system workqueue only */
+    if (nest >= CONIC_TYPING_NEST_MAX) {
+        LOG_WRN("conic typing: %s not %s, called %d deep", binding->behavior_dev,
+                pressed ? "pressed" : "released", nest + 1);
+        return -ELOOP;
+    }
+    nest++;
+    int ret = zmk_behavior_invoke_binding(binding, event, pressed);
+    nest--;
+    return ret;
+}
+
 __weak void conic_typing_combo_table_changed(uint16_t index) { ARG_UNUSED(index); }
 __weak void conic_typing_macro_table_changed(uint16_t index) { ARG_UNUSED(index); }
 

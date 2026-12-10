@@ -63,10 +63,6 @@ config CONIC_LINK_THREAD_PRIORITY
 	int "Conic Link thread priority"
 	default 10
 
-config CONIC_LINK_TX_TIMEOUT_MS
-	int "How long conic_link_send() waits for room in the transmit buffer (ms)"
-	default 100
-
 endif # CONIC_LINK_USB
 
 config CONIC_BT_NAME_SYNC

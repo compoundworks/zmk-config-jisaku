@@ -129,7 +129,26 @@ static void tick_work_cb(struct k_work *work) {
 
 /* ---------------------------------------------------------------- the main work item */
 
-static uint8_t aim_held, boost_held;
+/* AIM / boost keys held, counted where they are pressed (behavior_pointer_mod.c, system workqueue)
+ * so that a dropped event cannot leave one counted as held */
+static atomic_t mod_held[2];
+
+void conic_zmk_mod_update(uint8_t which, bool pressed) {
+    if (which > 1) {
+        return;
+    }
+    if (pressed) {
+        atomic_inc(&mod_held[which]);
+    } else if (atomic_get(&mod_held[which]) > 0) {
+        atomic_dec(&mod_held[which]);
+    }
+    struct conic_zmk_ev ev = {.type = CONIC_ZMK_EV_MOD, .a = which, .b = pressed};
+    conic_zmk_post(&ev);
+}
+
+static void apply_mods(conic_core *c) {
+    conic_pointing_set_modifiers(c, atomic_get(&mod_held[0]) > 0, atomic_get(&mod_held[1]) > 0);
+}
 
 static void handle_event(const struct conic_zmk_ev *ev) {
     conic_core *c = &conic_zmk_core;
@@ -145,16 +164,9 @@ static void handle_event(const struct conic_zmk_ev *ev) {
     case CONIC_ZMK_EV_STATUS:
         conic_status_poll(c);
         break;
-    case CONIC_ZMK_EV_MOD: {
-        uint8_t *cnt = ev->a ? &boost_held : &aim_held;
-        if (ev->b) {
-            (*cnt)++;
-        } else if (*cnt) {
-            (*cnt)--;
-        }
-        conic_pointing_set_modifiers(c, aim_held > 0, boost_held > 0);
+    case CONIC_ZMK_EV_MOD:
+        apply_mods(c);
         break;
-    }
     case CONIC_ZMK_EV_ENCODER:
         conic_zmk_encoder_handle(ev->a, ev->c, ev->t);
         break;
@@ -177,8 +189,14 @@ static void main_work_cb(struct k_work *work) {
     }
     atomic_val_t dropped = atomic_set(&ev_dropped, 0);
     if (dropped) {
+        /* A dropped release would leave a click key / AIM / boost counted as held (the auto-mouse
+         * layer would never leave, the pointer would stay slow). Recount from what is held now:
+         * everything posted before this point has been handled above. */
+        conic_zmk_core.mouse_held = conic_zmk_keys_mouse_held();
+        apply_mods(&conic_zmk_core);
         conic_zmk_log(CONIC_LOG_LEVEL_WARN, "event queue full, %d dropped", (int)dropped);
     }
+    conic_zmk_lock_on_sysq();
     conic_zmk_schedule_tick();
 }
 
@@ -272,7 +290,8 @@ static uint32_t hal_now(void *ctx) {
 
 /* ---------------------------------------------------------------- HAL: storage (Zephyr settings) */
 
-/* "conic/p/<id hex>" for parameters, "conic/t/<table>/<index>" for table entries */
+/* "conic/p/<id hex>" for parameters, "conic/t/<table>/<index>" for table entries,
+ * "conic/ver" for the storage format version (CONIC_STORAGE_KEY_VERSION) */
 static int key_name(uint32_t key, char *buf, size_t cap) {
     switch (CONIC_STORAGE_KEY_KIND(key)) {
     case 1:
@@ -280,6 +299,8 @@ static int key_name(uint32_t key, char *buf, size_t cap) {
     case 2:
         return snprintf(buf, cap, "conic/t/%u/%u", (unsigned)((key >> 16) & 0xFF),
                         (unsigned)(key & 0xFFFF));
+    case CONIC_STORAGE_KEY_KIND(CONIC_STORAGE_KEY_VERSION):
+        return key == CONIC_STORAGE_KEY_VERSION ? snprintf(buf, cap, "conic/ver") : -EINVAL;
     default:
         return -EINVAL;
     }
@@ -341,46 +362,64 @@ static int hal_storage_delete(void *ctx, uint32_t key) {
     return err ? -CONIC_ST_STORAGE : 0;
 }
 
-/* Boot: every "conic/..." entry, relative key "p/<id>" or "t/<table>/<index>" */
+/* Boot: every "conic/..." entry, relative key "p/<id>", "t/<table>/<index>" or "ver" (any order:
+ * conic_storage_put drops what came before a wrong version and everything after it).
+ * "l_sleep" (the left half's sleep time, sleep.c) and unknown keys are skipped. */
 static uint8_t load_buf[CONIC_MAX_PAYLOAD];
 static int load_count, load_rejected;
 
-static int load_all_cb(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg,
-                       void *param) {
-    ARG_UNUSED(param);
-    if (key == NULL || len > sizeof(load_buf)) {
-        return 0;
-    }
-    uint32_t ckey;
+/* relative settings key ("p/201", "t/1/0", "ver") -> conic storage key; false = not ours */
+static bool parse_key(const char *key, uint32_t *ckey) {
     char *end;
     if (key[0] == 'p' && key[1] == '/') {
         unsigned long id = strtoul(key + 2, &end, 16);
         if (*end != '\0' || id > 0xFFFF) {
-            return 0;
+            return false;
         }
-        ckey = CONIC_STORAGE_KEY_PARAM(id);
+        *ckey = CONIC_STORAGE_KEY_PARAM(id);
     } else if (key[0] == 't' && key[1] == '/') {
         unsigned long table = strtoul(key + 2, &end, 10);
         if (*end != '/' || table > 0xFF) {
-            return 0;
+            return false;
         }
         unsigned long index = strtoul(end + 1, &end, 10);
         if (*end != '\0' || index > 0xFFFF) {
-            return 0;
+            return false;
         }
-        ckey = CONIC_STORAGE_KEY_TABLE(table, index);
+        *ckey = CONIC_STORAGE_KEY_TABLE(table, index);
+    } else if (strcmp(key, "ver") == 0) {
+        *ckey = CONIC_STORAGE_KEY_VERSION;
     } else {
+        return false;
+    }
+    return true;
+}
+
+int conic_zmk_storage_put_named(const char *key, const uint8_t *data, size_t len) {
+    uint32_t ckey;
+    if (key == NULL || !parse_key(key, &ckey)) {
+        return 0; /* not a conic key (e.g. "l_sleep"): skipped */
+    }
+    if (conic_storage_put(&conic_zmk_core, ckey, data, len)) {
+        load_count++;
+        return 1;
+    }
+    load_rejected++;
+    return -1;
+}
+
+static int load_all_cb(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg,
+                       void *param) {
+    ARG_UNUSED(param);
+    uint32_t ckey;
+    if (key == NULL || len > sizeof(load_buf) || !parse_key(key, &ckey)) {
         return 0;
     }
     ssize_t n = read_cb(cb_arg, load_buf, len);
     if (n < 0) {
         return 0;
     }
-    if (conic_storage_put(&conic_zmk_core, ckey, load_buf, (size_t)n)) {
-        load_count++;
-    } else {
-        load_rejected++;
-    }
+    conic_zmk_storage_put_named(key, load_buf, (size_t)n);
     return 0;
 }
 
@@ -401,6 +440,7 @@ static void hal_setup(void) {
     hal.table_changed = conic_zmk_hal_table_changed;
     conic_zmk_hal_keymap_fill(&hal);
     conic_zmk_hal_device_fill(&hal);
+    conic_zmk_hal_lock_fill(&hal);
 }
 
 static void conic_zmk_start(void) {
@@ -410,7 +450,8 @@ static void conic_zmk_start(void) {
     settings_load_subtree_direct("conic", load_all_cb, NULL);
     hal.storage_read = hal_storage_read;
     conic_on_layer_order_changed(&conic_zmk_core);
-    left_was_connected = conic_zmk_left_connected();
+    /* left_was_connected stays false: if the left half is already connected, the first 1 s
+     * housekeeping sees it "connect" and sends it the sleep time once */
 
     atomic_set(&core_ready, 1);
     LOG_INF("conic: core ready (%d stored entries, %d rejected, core %u bytes)", load_count,
@@ -418,6 +459,7 @@ static void conic_zmk_start(void) {
 
     conic_zmk_pointing_apply_cpi(conic_param(&conic_zmk_core, CONIC_PID_TRACKBALL_CPI));
     conic_zmk_trackpad_set_tap(conic_param(&conic_zmk_core, CONIC_PID_TRACKPAD_TAP_TO_CLICK) != 0);
+    conic_zmk_lock_boot();
     k_timer_start(&second_timer, K_SECONDS(1), K_SECONDS(1));
     conic_zmk_kick();
 }

@@ -458,7 +458,7 @@ static int press_hold_binding(struct active_hold_tap *hold_tap) {
 
     struct zmk_behavior_binding binding = {.behavior_dev = hold_tap->config->hold_behavior_dev,
                                            .param1 = hold_tap->param_hold};
-    return zmk_behavior_invoke_binding(&binding, event, true);
+    return conic_typing_invoke(&binding, event, true);
 }
 
 static int press_tap_binding(struct active_hold_tap *hold_tap) {
@@ -473,7 +473,7 @@ static int press_tap_binding(struct active_hold_tap *hold_tap) {
     struct zmk_behavior_binding binding = {.behavior_dev = hold_tap->config->tap_behavior_dev,
                                            .param1 = hold_tap->param_tap};
     store_last_hold_tapped(hold_tap);
-    return zmk_behavior_invoke_binding(&binding, event, true);
+    return conic_typing_invoke(&binding, event, true);
 }
 
 static int release_hold_binding(struct active_hold_tap *hold_tap) {
@@ -487,7 +487,7 @@ static int release_hold_binding(struct active_hold_tap *hold_tap) {
 
     struct zmk_behavior_binding binding = {.behavior_dev = hold_tap->config->hold_behavior_dev,
                                            .param1 = hold_tap->param_hold};
-    return zmk_behavior_invoke_binding(&binding, event, false);
+    return conic_typing_invoke(&binding, event, false);
 }
 
 static int release_tap_binding(struct active_hold_tap *hold_tap) {
@@ -501,7 +501,7 @@ static int release_tap_binding(struct active_hold_tap *hold_tap) {
 
     struct zmk_behavior_binding binding = {.behavior_dev = hold_tap->config->tap_behavior_dev,
                                            .param1 = hold_tap->param_tap};
-    return zmk_behavior_invoke_binding(&binding, event, false);
+    return conic_typing_invoke(&binding, event, false);
 }
 
 static int press_binding(struct active_hold_tap *hold_tap) {

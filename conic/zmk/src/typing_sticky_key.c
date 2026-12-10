@@ -126,7 +126,7 @@ static inline int press_sticky_key_behavior(struct active_sticky_key *sticky_key
         .source = sticky_key->source,
 #endif
     };
-    return zmk_behavior_invoke_binding(&binding, event, true);
+    return conic_typing_invoke(&binding, event, true);
 }
 
 static inline int release_sticky_key_behavior(struct active_sticky_key *sticky_key,
@@ -144,7 +144,7 @@ static inline int release_sticky_key_behavior(struct active_sticky_key *sticky_k
     };
 
     clear_sticky_key(sticky_key);
-    return zmk_behavior_invoke_binding(&binding, event, false);
+    return conic_typing_invoke(&binding, event, false);
 }
 
 static inline void on_sticky_key_timeout(struct active_sticky_key *sticky_key) {

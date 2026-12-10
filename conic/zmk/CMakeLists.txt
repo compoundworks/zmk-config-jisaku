@@ -42,6 +42,7 @@ if(CONFIG_CONIC)
       ${CONIC_ZMK_DIR}/src/core_glue.c
       ${CONIC_ZMK_DIR}/src/hal_keymap.c
       ${CONIC_ZMK_DIR}/src/hal_device.c
+      ${CONIC_ZMK_DIR}/src/lock.c
       ${CONIC_ZMK_DIR}/src/trackpad_iqs5xx.c
       ${CONIC_ZMK_DIR}/src/input_processor.c
       ${CONIC_ZMK_DIR}/src/behavior_pointer_mod.c

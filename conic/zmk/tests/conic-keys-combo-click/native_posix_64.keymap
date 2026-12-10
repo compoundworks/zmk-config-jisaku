@@ -1,0 +1,70 @@
+/*
+ * conic_keys counts a key the conic combo raises again only once: after a combo with a click key fails and its keys are released, no click key is counted as held (auto-mouse layer can leave).
+ * Run on Linux / GitHub Actions only (native_posix_64 does not build on macOS):
+ *   ZMK_EXTRA_MODULES=<zmk-config> ZMK_SRC_DIR=zmk/app zmk/app/run-test.sh conic/zmk/tests/conic-keys-combo-click
+ * 8 x 8 mock matrix, position = row * 8 + column (the same numbers as config/jisaku.keymap).
+ */
+#include <dt-bindings/zmk/keys.h>
+#include <behaviors.dtsi>
+#include <dt-bindings/zmk/kscan_mock.h>
+
+#include <conic_typing.dtsi>
+
+/ {
+    behaviors {
+        conic_test: conic_test {
+            compatible = "conic,behavior-test-table";
+            #binding-cells = <1>;
+        };
+        /* table 3 #2 (the AIM / boost hold-tap's entry) with &kp on both sides. The devicetree
+         * values differ from the board default on purpose (balanced 400): the record shows the
+         * table's hold-preferred 200 (conic/zmk/gen/board_defaults_data.c) is what runs. */
+        ht2: ht2 {
+            compatible = "conic,behavior-hold-tap";
+            #binding-cells = <2>;
+            conic-hold-tap = <2>;
+            flavor = "balanced";
+            tapping-term-ms = <400>;
+            bindings = <&kp>, <&kp>;
+        };
+    };
+
+    keymap {
+        compatible = "zmk,keymap";
+
+        layer_0 {
+            bindings = <
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &mkp MB1               &kp W                  &kp E                  &kp R                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &conic_test 26         &conic_test 27         &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+            >;
+        };
+
+    };
+};
+
+&kscan {
+    rows = <8>;
+    columns = <8>;
+    events = <
+        ZMK_MOCK_PRESS(7,7,1000)
+        ZMK_MOCK_RELEASE(7,7,300)
+        ZMK_MOCK_PRESS(5,0,30)
+        ZMK_MOCK_RELEASE(5,0,300)
+        ZMK_MOCK_PRESS(1,1,10)
+        ZMK_MOCK_PRESS(1,0,10)
+        ZMK_MOCK_PRESS(1,3,10)
+        ZMK_MOCK_RELEASE(1,1,10)
+        ZMK_MOCK_RELEASE(1,0,10)
+        ZMK_MOCK_RELEASE(1,3,300)
+        ZMK_MOCK_PRESS(5,1,30)
+        ZMK_MOCK_RELEASE(5,1,500)
+        ZMK_MOCK_PRESS(7,7,500)
+        ZMK_MOCK_RELEASE(7,7,500)
+    >;
+};

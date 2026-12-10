@@ -102,7 +102,7 @@ static int on_mod_morph_binding_pressed(struct zmk_behavior_binding *binding,
         data->pressed = cfg->normal_binding;
     }
     data->pressed_binding = &data->pressed;
-    return zmk_behavior_invoke_binding(data->pressed_binding, event, true);
+    return conic_typing_invoke(data->pressed_binding, event, true);
 }
 
 static int on_mod_morph_binding_released(struct zmk_behavior_binding *binding,
@@ -120,7 +120,7 @@ static int on_mod_morph_binding_released(struct zmk_behavior_binding *binding,
     struct zmk_behavior_binding *pressed_binding = data->pressed_binding;
     data->pressed_binding = NULL;
     int err;
-    err = zmk_behavior_invoke_binding(pressed_binding, event, false);
+    err = conic_typing_invoke(pressed_binding, event, false);
     zmk_hid_masked_modifiers_clear();
     return err;
 }

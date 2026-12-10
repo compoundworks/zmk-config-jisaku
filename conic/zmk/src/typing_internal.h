@@ -40,6 +40,13 @@ bool conic_typing_binding(const uint8_t *p, struct zmk_behavior_binding *out);
 
 int32_t conic_typing_param(uint16_t id);
 
+/* How deep the conic typing behaviors may call each other through table bindings (a mod-morph
+ * whose binding is a tap-dance whose binding is that mod-morph ...): deeper calls are not made. */
+#define CONIC_TYPING_NEST_MAX 4
+/* zmk_behavior_invoke_binding() with that depth count (all the typing behaviors use it) */
+int conic_typing_invoke(struct zmk_behavior_binding *binding, struct zmk_behavior_binding_event event,
+                        bool pressed);
+
 static inline uint16_t conic_typing_rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static inline uint32_t conic_typing_rd32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);

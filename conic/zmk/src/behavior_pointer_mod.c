@@ -22,8 +22,7 @@ struct pointer_mod_config {
 static int post(struct zmk_behavior_binding *binding, bool pressed) {
     const struct device *dev = zmk_behavior_get_binding(binding->behavior_dev);
     const struct pointer_mod_config *cfg = dev->config;
-    struct conic_zmk_ev ev = {.type = CONIC_ZMK_EV_MOD, .a = cfg->which, .b = pressed};
-    conic_zmk_post(&ev);
+    conic_zmk_mod_update(cfg->which, pressed); /* counts, then posts CONIC_ZMK_EV_MOD */
     return ZMK_BEHAVIOR_OPAQUE;
 }
 

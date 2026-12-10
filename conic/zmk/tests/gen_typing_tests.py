@@ -68,6 +68,7 @@ CONFIG_SETTINGS_NONE=y
 # HID usage ids
 A,B,C,D,E,F,G,H,I,J,K = 0x04,0x05,0x06,0x07,0x08,0x09,0x0A,0x0B,0x0C,0x0D,0x0E
 X,Z = 0x1B, 0x1D
+L, R = 0x0F, 0x15
 N1,N2,N6,N7 = 0x1E,0x1F,0x23,0x24
 N9,N0 = 0x26,0x27
 ESC,DEL,LEFT,LBKT,RBKT,SQT = 0x29,0x4C,0x50,0x2F,0x30,0x34
@@ -257,4 +258,52 @@ write("typing-change-while-held",
       keymap("typing (c): changing the tables while a combo, a mod-morph, a hold-tap or a macro holds a "
              "key never leaves the key down.",
              "typing-change-while-held", [lb], ev_c, conic_inc, TEST_NODE), CONF_TEST, snap_c)
+# ------------------------------------------------------------------ storage version (glue's settings names)
+O_, L_, N_ = 0x12, 0x0F, 0x11   # answers of &conic_test: O = OK / true, L = LOCKED, N = other
+write("conic-storage-version",
+      keymap("conic storage: entries read at boot by their settings names (\"ver\", \"p/<id>\"). "
+             "13: this version -> the parameter is taken (O). 14: another version -> nothing is read, "
+             "the parameter is back to its default and STATUS's 'dropped at boot' mark is set (O).",
+             "conic-storage-version", [{0: "&conic_test 13", 1: "&conic_test 14"}],
+             tap(0) + tap(1) + END, conic_inc, TEST_NODE), CONF_TEST, tp(O_) + tp(O_))
+
+# ------------------------------------------------------------------ lock (ZMK Studio's lock)
+CONF_LOCK = CONF_TEST + """# ZMK Studio's lock (not implied on native_posix); no transport is needed for the lock itself
+CONFIG_ZMK_STUDIO=y
+CONFIG_ZMK_STUDIO_LOCKING=y
+"""
+lk = {8: "&kp Q", 9: "&kp W", 13: "&kp A", 62: "&studio_unlock",
+      40: "&conic_test 20", 41: "&conic_test 21", 42: "&conic_test 22", 43: "&conic_test 23",
+      44: "&conic_test 24", 45: "&conic_test 25"}
+both = lambda: [("PRESS", 8, 300), ("PRESS", 9, 10), ("RELEASE", 8, 10), ("RELEASE", 9, 10)]
+ev_l = (tap(40) + tap(13) + tap(41) + both() + tap(42)        # locked: KM_SET, TABLE_SET, REBOOT refused
+        + tap(62)                                              # &studio_unlock
+        + tap(40) + tap(13) + tap(41) + both()                 # now they pass: A -> Z, 8+9 -> X
+        + tap(45) + tap(40)                                    # port closed -> locked again
+        + tap(43) + tap(40) + tap(45) + tap(40)                # security_lock = 0: passes, stays open
+        + tap(44) + tap(45) + tap(40)                          # security_lock = 1, closed: locked
+        + END)
+snap_l = (tp(L_) + tp(A) + tp(L_) + [line("pressed", Q), line("pressed", W), line("released", Q), line("released", W)]
+          + tp(L_)
+          + tp(O_) + tp(Z) + tp(O_) + tp(X)
+          + tp(L_)
+          + tp(O_) + tp(O_) + tp(O_)
+          + tp(O_) + tp(L_))
+write("conic-lock",
+      keymap("conic lock = ZMK Studio's lock: KM_SET / TABLE_SET / REBOOT answer LOCKED until &studio_unlock, "
+             "the Conic Link port closing locks again, security_lock = 0 lets everything through.",
+             "conic-lock", [lk], ev_l, conic_inc, TEST_NODE), CONF_LOCK, snap_l)
+
+# ------------------------------------------------------------------ a combo with a click key, counted once
+CONF_POINT = CONF_TEST + "CONFIG_ZMK_POINTING=y\n"
+ck = {8: "&mkp MB1", 9: "&kp W", 10: "&kp E", 11: "&kp R", 40: "&conic_test 26", 41: "&conic_test 27"}
+ev_k = (tap(40)                                                       # combo 9+8+10 -> X
+        + [("PRESS", 9, 300), ("PRESS", 8, 10), ("PRESS", 11, 10)]    # 11 breaks the combo: 8 is raised again
+        + [("RELEASE", 9, 10), ("RELEASE", 8, 10), ("RELEASE", 11, 10)]
+        + tap(41) + END)                                              # O = no click key counted as held
+snap_k = ([line("pressed", W), line("pressed", R), line("released", W), line("released", R)] + tp(O_))
+write("conic-keys-combo-click",
+      keymap("conic_keys counts a key the conic combo raises again only once: after a combo with a click "
+             "key fails and its keys are released, no click key is counted as held (auto-mouse layer can leave).",
+             "conic-keys-combo-click", [ck], ev_k, conic_inc, TEST_NODE), CONF_POINT, snap_k)
 print("ok")

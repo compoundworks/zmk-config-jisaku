@@ -78,6 +78,10 @@ static struct {
 
 static bool in_run;
 
+/* Steps one run() may do without waiting; more yield one tick so a long macro of zero waits
+ * (or CALL loops through empty steps) cannot hold the system workqueue */
+#define STEPS_PER_RUN 32
+
 static void run_cb(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(run_work, run_cb);
 
@@ -102,7 +106,7 @@ static bool press(const struct zmk_behavior_binding *b) {
     }
     held[held_count++] = *b;
     struct zmk_behavior_binding copy = *b;
-    zmk_behavior_invoke_binding(&copy, make_event(), true);
+    conic_typing_invoke(&copy, make_event(), true);
     return true;
 }
 
@@ -114,7 +118,7 @@ static void release(const struct zmk_behavior_binding *b) {
         }
     }
     struct zmk_behavior_binding copy = *b;
-    zmk_behavior_invoke_binding(&copy, make_event(), false);
+    conic_typing_invoke(&copy, make_event(), false);
 }
 
 static bool push_frame(uint8_t macro) {
@@ -132,13 +136,26 @@ static bool push_frame(uint8_t macro) {
     return true;
 }
 
+/* Release every key the macros still hold (a PRESS without its RELEASE) */
+static void release_all_held(void) {
+    while (held_count > 0) {
+        struct zmk_behavior_binding b = held[held_count - 1];
+        release(&b);
+    }
+}
+
 /* Runs steps until one has to wait (then schedules run_work) or nothing is left. */
 static void run(void) {
     if (in_run) {
         return; /* a step pressed a macro key: it is queued and runs after this one */
     }
     in_run = true;
+    uint16_t steps = 0;
     while (true) {
+        if (++steps > STEPS_PER_RUN) {
+            k_work_schedule(&run_work, K_TICKS(1));
+            break;
+        }
         uint32_t wait = 0;
         if (tap_release.active) {
             tap_release.active = false;
@@ -160,6 +177,10 @@ static void run(void) {
             if (len < CONIC_TABLE_MACRO_ENTRY_MIN || f->step >= d[CONIC_T_MACRO_STEP_COUNT_OFF] ||
                 CONIC_T_MACRO_STEPS_OFF + (f->step + 1) * CONIC_T_MACRO_STEPS_STRIDE > len) {
                 depth--;
+                if (depth == 0) {
+                    /* the outermost macro ended: nothing it pressed stays down */
+                    release_all_held();
+                }
                 continue;
             }
             const uint8_t *st = d + CONIC_T_MACRO_STEPS_OFF + f->step * CONIC_T_MACRO_STEPS_STRIDE;
@@ -191,14 +212,17 @@ static void run(void) {
                 wait = f->wait_ms;
                 break;
             case CONIC_MACRO_STEP_WAIT:
-                wait = conic_read_binding(bp).param1;
+                /* the table check allows up to CONIC_MACRO_WAIT_MAX_MS; cut here as well */
+                wait = MIN(conic_read_binding(bp).param1, (uint32_t)CONIC_MACRO_WAIT_MAX_MS);
                 break;
-            case CONIC_MACRO_STEP_CALL:
-                if (!push_frame((uint8_t)MIN(conic_read_binding(bp).param1, 0xFFu))) {
-                    LOG_WRN("conic macro %d: CALL %d skipped", f->macro,
-                            (int)conic_read_binding(bp).param1);
+            case CONIC_MACRO_STEP_CALL: {
+                /* the same reading as the core's check: all 32 bits of param1 < the table size */
+                uint32_t target = conic_read_binding(bp).param1;
+                if (target >= CONIC_TABLE_MACRO_COUNT || !push_frame((uint8_t)target)) {
+                    LOG_WRN("conic macro %d: CALL %u skipped", f->macro, (unsigned)target);
                 }
                 continue;
+            }
             default:
                 continue;
             }
@@ -226,10 +250,7 @@ static void abort_cb(struct k_work *work) {
     k_work_cancel_delayable(&run_work);
     depth = 0;
     tap_release.active = false;
-    while (held_count > 0) {
-        struct zmk_behavior_binding b = held[held_count - 1];
-        release(&b);
-    }
+    release_all_held();
     run(); /* the next queued macro, if any */
 }
 static K_WORK_DEFINE(abort_work, abort_cb);

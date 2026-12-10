@@ -329,7 +329,7 @@ static inline int press_combo_behavior(struct active_combo *active_combo, int32_
 
     last_combo_timestamp = timestamp;
 
-    return zmk_behavior_invoke_binding(&active_combo->behavior, event, true);
+    return conic_typing_invoke(&active_combo->behavior, event, true);
 }
 
 static inline int release_combo_behavior(struct active_combo *active_combo, int32_t timestamp) {
@@ -341,7 +341,7 @@ static inline int release_combo_behavior(struct active_combo *active_combo, int3
 #endif
     };
 
-    return zmk_behavior_invoke_binding(&active_combo->behavior, event, false);
+    return conic_typing_invoke(&active_combo->behavior, event, false);
 }
 
 static void move_pressed_keys_to_active_combo(struct active_combo *active_combo) {

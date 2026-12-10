@@ -29,5 +29,6 @@ include:
   - board: seeeduino_xiao_ble
     shield: jisaku_right
     snippet: zmk-usb-logging
-    cmake-args: -DCONFIG_ZMK_STUDIO=n
+    # 2026-12-10: system workqueue などのスタックの使い方を 60 秒ごとに記録に出す（CONFIG_THREAD_ANALYZER・conic/zmk/NOTES.md）
+    cmake-args: -DCONFIG_ZMK_STUDIO=n -DCONFIG_THREAD_ANALYZER=y -DCONFIG_THREAD_ANALYZER_AUTO=y -DCONFIG_THREAD_ANALYZER_AUTO_INTERVAL=60 -DCONFIG_THREAD_ANALYZER_USE_LOG=y -DCONFIG_THREAD_NAME=y
     artifact-name: jisaku_right_usb_logging

@@ -32,13 +32,11 @@ int conic_peripheral_reset(void);
  * conic_link_on_bytes(): called on the Conic Link thread with bytes received from the host.
  * Stage 1 has an empty weak implementation; stage 2 connects it to the conic core.
  *
- * conic_link_send(): queue bytes to the host. Returns the number of bytes queued (may be
- * less than len if the buffer stayed full for CONFIG_CONIC_LINK_TX_TIMEOUT_MS), or a
- * negative errno (-ENOTCONN while no app has the port open, i.e. DTR low).
- * Safe to call from the Conic Link thread and other threads (not from ISRs).
+ * conic_link_closed_hook(): called (from the system workqueue) when the host closed the port
+ * (DTR fell). Weak no-op here; the conic core part resets its link state and locks (lock.c).
  */
 void conic_link_on_bytes(const uint8_t *data, size_t len);
-int conic_link_send(const uint8_t *data, size_t len);
+void conic_link_closed_hook(void);
 /*
  * Queue one whole frame without waiting (for the system workqueue): either all `len` bytes are
  * queued (returns len) or none (-ENOSPC when the transmit buffer has no room, -ENOTCONN while no

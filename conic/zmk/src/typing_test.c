@@ -17,6 +17,19 @@
  *  10  table 2 #8: TAP &kp K
  *  11  table 3 #0 (&mt): tap-preferred 400
  *  12  parameter typing_sticky_release_ms: 1000 -> 300
+ *
+ * Storage / lock / key counting (they answer with a key: O = OK / true, L = LOCKED, N = other):
+ *  13  storage as read at boot (conic_zmk_storage_put_named, the glue's settings names):
+ *      "ver" = this version, "p/201" (typing_combo_timeout_ms) = 300 -> O if taken
+ *  14  "ver" = 99 (another version), "p/201" = 400 -> O if nothing was read (the parameter is
+ *      back to its default 50) and STATUS's "dropped at boot" mark is set
+ *  20  command KM_SET layer 0 position 13 = &kp Z (answers its status)
+ *  21  command TABLE_SET table 1 #0 = combo keys 8+9 -> &kp X (answers its status)
+ *  22  command REBOOT right (only pressed while locked: it would end the test)
+ *  23  parameter security_lock = 0 (as a saved setting would)   24  security_lock = 1
+ *  25  the Conic Link port closed (what link_uart.c reports when DTR falls)
+ *  26  table 1 #0 = combo keys 9+8+10 -> &kp X (a combo whose keys include a click key)
+ *  27  O if no click key is counted as held (core mouse_held == 0)
  */
 
 #define DT_DRV_COMPAT conic_behavior_test_table
@@ -109,6 +122,50 @@ static void macro(uint16_t index, const uint32_t (*steps)[2], uint8_t n) {
     set(CONIC_TABLE_MACRO, index, d, CONIC_T_MACRO_STEPS_OFF + n * CONIC_T_MACRO_STEPS_STRIDE);
 }
 
+/* ---- answers and commands ---- */
+
+static uint32_t test_position;
+
+static void answer(uint32_t keycode) {
+    struct zmk_behavior_binding b = {.behavior_dev = "key_press", .param1 = keycode};
+    struct zmk_behavior_binding_event e = {.position = test_position, .timestamp = k_uptime_get()};
+    zmk_behavior_invoke_binding(&b, e, true);
+    zmk_behavior_invoke_binding(&b, e, false);
+}
+
+static void answer_status(int st) { answer(st == CONIC_ST_OK ? O : st == CONIC_ST_LOCKED ? L : N); }
+
+static int command(uint8_t op, const uint8_t *payload, uint16_t len) {
+    static uint8_t seq;
+    if (++seq == 0) {
+        seq = 1;
+    }
+    conic_packet p = {.kind = CONIC_KIND_REQUEST, .seq = seq, .op = op, .len = len, .payload = payload};
+    conic_handle_packet(&conic_zmk_core, &p);
+    LOG_INF("conic test: op 0x%02x -> %d", op, conic_zmk_core.last_req.status);
+    return conic_zmk_core.last_req.status;
+}
+
+static void put_named_i32(const char *key, int32_t v) {
+    uint8_t d[4] = {v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF};
+    conic_zmk_storage_put_named(key, d, sizeof(d));
+}
+
+static void put_named_ver(uint16_t v) {
+    uint8_t d[2] = {v & 0xFF, v >> 8};
+    conic_zmk_storage_put_named("ver", d, sizeof(d));
+}
+
+static void combo_data(uint8_t *d, const uint8_t *keys, uint8_t n, uint16_t behavior, uint32_t param1) {
+    memset(d, 0, CONIC_TABLE_COMBO_ENTRY_MAX);
+    d[CONIC_T_COMBO_FLAGS_OFF] = CONIC_T_COMBO_FLAGS_ENABLED;
+    d[CONIC_T_COMBO_KEY_COUNT_OFF] = n;
+    memset(d + CONIC_T_COMBO_KEYS_OFF, 0xFF, CONIC_COMBO_MAX_KEYS);
+    memcpy(d + CONIC_T_COMBO_KEYS_OFF, keys, n);
+    conic_binding b = {.behavior = behavior, .param1 = param1};
+    conic_write_binding(d + CONIC_T_COMBO_BINDING_OFF, &b);
+}
+
 static void scenario(uint32_t n) {
     switch (n) {
     case 1:
@@ -170,6 +227,57 @@ static void scenario(uint32_t n) {
         }
         break;
     }
+    case 13:
+        put_named_ver(CONIC_STORAGE_VERSION);
+        put_named_i32("p/201", 300);
+        answer(conic_param(&conic_zmk_core, CONIC_PID_TYPING_COMBO_TIMEOUT_MS) == 300 &&
+                       !conic_zmk_core.load_dropped
+                   ? O
+                   : N);
+        break;
+    case 14:
+        put_named_ver(99);
+        put_named_i32("p/201", 400);
+        answer(conic_param(&conic_zmk_core, CONIC_PID_TYPING_COMBO_TIMEOUT_MS) == 50 &&
+                       conic_zmk_core.load_dropped
+                   ? O
+                   : N);
+        break;
+    case 20: {
+        uint8_t pl[3 + 10] = {0, 13, 1};
+        put_kp(pl + 3, Z);
+        answer_status(command(CONIC_OP_KM_SET, pl, sizeof(pl)));
+        break;
+    }
+    case 21: {
+        uint8_t pl[3 + CONIC_TABLE_COMBO_ENTRY_MAX] = {CONIC_TABLE_COMBO, 0, 0};
+        static const uint8_t keys[] = {8, 9};
+        combo_data(pl + 3, keys, 2, kp_id(), X);
+        answer_status(command(CONIC_OP_TABLE_SET, pl, sizeof(pl)));
+        break;
+    }
+    case 22: {
+        static const uint8_t pl[2] = {CONIC_REBOOT_TARGET_RIGHT, 0};
+        answer_status(command(CONIC_OP_REBOOT, pl, sizeof(pl)));
+        break;
+    }
+    case 23:
+    case 24:
+        answer_status(conic_param_set(&conic_zmk_core, CONIC_PID_SYSTEM_SECURITY_LOCK, n == 23 ? 0 : 1));
+        break;
+    case 25:
+        conic_zmk_link_closed();
+        break;
+    case 26: {
+        uint8_t d[CONIC_TABLE_COMBO_ENTRY_MAX];
+        static const uint8_t keys[] = {9, 8, 10};
+        combo_data(d, keys, 3, kp_id(), X);
+        set(CONIC_TABLE_COMBO, 0, d, sizeof(d));
+        break;
+    }
+    case 27:
+        answer(conic_zmk_core.mouse_held == 0 ? O : N);
+        break;
     default:
         LOG_WRN("conic test: no scenario %d", n);
         break;
@@ -177,11 +285,11 @@ static void scenario(uint32_t n) {
 }
 
 static int on_pressed(struct zmk_behavior_binding *binding, struct zmk_behavior_binding_event e) {
-    ARG_UNUSED(e);
     if (!conic_typing_ready()) {
         LOG_ERR("conic test: core not ready");
         return ZMK_BEHAVIOR_OPAQUE;
     }
+    test_position = e.position;
     scenario(binding->param1);
     return ZMK_BEHAVIOR_OPAQUE;
 }

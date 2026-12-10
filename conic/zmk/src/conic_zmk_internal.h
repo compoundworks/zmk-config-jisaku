@@ -50,6 +50,26 @@ struct conic_zmk_ev {
 /* Safe from any thread except ISRs. Returns false when the queue was full (event dropped). */
 bool conic_zmk_post(const struct conic_zmk_ev *ev);
 
+/* AIM (which 0) / boost (1) pressed or released (behavior_pointer_mod.c, system workqueue) */
+void conic_zmk_mod_update(uint8_t which, bool pressed);
+/* Click keys (CONIC_KEY_CLASS_MOUSE) held now, as conic_keys.c saw them (recount after a drop) */
+uint8_t conic_zmk_keys_mouse_held(void);
+
+/* One stored entry by its settings name under "conic/" ("p/<id hex>", "t/<table>/<index>",
+ * "ver") into the core, as at boot. 1 = taken, -1 = rejected, 0 = not a conic key. */
+int conic_zmk_storage_put_named(const char *key, const uint8_t *data, size_t len);
+
+/* ---- lock (lock.c): ZMK Studio's lock for the conic commands ---- */
+void conic_zmk_hal_lock_fill(conic_hal *hal);
+/* after the core started (security_lock = 0: keep ZMK Studio unlocked) */
+void conic_zmk_lock_boot(void);
+/* from the main work item: lock state changed / link closed, if flagged */
+void conic_zmk_lock_on_sysq(void);
+/* parameter security_lock changed (hal_device.c) */
+void conic_zmk_lock_param_changed(int32_t value);
+/* the Conic Link port was closed (DTR fell, link_uart.c, any thread) */
+void conic_zmk_link_closed(void);
+
 /* ---- HAL pieces (hal_*.c) ---- */
 void conic_zmk_hal_keymap_fill(conic_hal *hal);
 void conic_zmk_hal_device_fill(conic_hal *hal);

@@ -143,7 +143,7 @@ static inline int press_tap_dance_behavior(struct active_tap_dance *tap_dance, i
         .source = tap_dance->source,
 #endif
     };
-    return zmk_behavior_invoke_binding(&binding, event, true);
+    return conic_typing_invoke(&binding, event, true);
 }
 
 static inline int release_tap_dance_behavior(struct active_tap_dance *tap_dance,
@@ -161,7 +161,7 @@ static inline int release_tap_dance_behavior(struct active_tap_dance *tap_dance,
 #endif
     };
     clear_tap_dance(tap_dance);
-    return zmk_behavior_invoke_binding(&binding, event, false);
+    return conic_typing_invoke(&binding, event, false);
 }
 
 /* conic: table 5 entry -> config. false if the entry has no binding. */

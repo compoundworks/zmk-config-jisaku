@@ -80,36 +80,15 @@ static void device_status(void *ctx, conic_device_status *out) {
 
 /* ---------------------------------------------------------------- reboot (after the reply) */
 
-static uint8_t reboot_target, reboot_mode;
+static uint8_t reboot_mode;
 
 static void reboot_work_cb(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(reboot_work, reboot_work_cb);
-static bool reboot_right_after_left;
 
+/* the right half only: the left half was sent its command in reboot() (and accepted it) */
 static void reboot_work_cb(struct k_work *work) {
     ARG_UNUSED(work);
-    bool bootloader = reboot_mode == CONIC_REBOOT_MODE_BOOTLOADER;
-    if (reboot_right_after_left) {
-        reboot_right_after_left = false;
-        conic_reboot(bootloader);
-        return;
-    }
-#if IS_ENABLED(CONFIG_CONIC_PERIPHERAL_CMD)
-    if (reboot_target == CONIC_REBOOT_TARGET_LEFT || reboot_target == CONIC_REBOOT_TARGET_BOTH) {
-        if (bootloader) {
-            conic_peripheral_bootloader();
-        } else {
-            conic_peripheral_reset();
-        }
-        if (reboot_target == CONIC_REBOOT_TARGET_BOTH) {
-            /* give the split write time to leave before this half goes down */
-            reboot_right_after_left = true;
-            k_work_schedule(&reboot_work, K_MSEC(300));
-        }
-        return;
-    }
-#endif
-    conic_reboot(bootloader);
+    conic_reboot(reboot_mode == CONIC_REBOOT_MODE_BOOTLOADER);
 }
 
 static int reboot(void *ctx, uint8_t target, uint8_t mode) {
@@ -126,8 +105,24 @@ static int reboot(void *ctx, uint8_t target, uint8_t mode) {
     if (k_work_delayable_is_pending(&reboot_work)) {
         return -CONIC_ST_BUSY;
     }
-    reboot_target = target;
     reboot_mode = mode;
+#if IS_ENABLED(CONFIG_CONIC_PERIPHERAL_CMD)
+    if (target == CONIC_REBOOT_TARGET_LEFT || target == CONIC_REBOOT_TARGET_BOTH) {
+        /* Left first, now: if the command cannot be sent, the right half stays up and the
+         * failure is the reply (before, the right half went down without looking). */
+        int err = mode == CONIC_REBOOT_MODE_BOOTLOADER ? conic_peripheral_bootloader()
+                                                       : conic_peripheral_reset();
+        if (err < 0) {
+            return -CONIC_ST_PERIPHERAL_UNREACHABLE;
+        }
+        if (target == CONIC_REBOOT_TARGET_LEFT) {
+            return 0;
+        }
+        /* BOTH: give the split write time to leave and the reply time to go out */
+        k_work_schedule(&reboot_work, K_MSEC(300));
+        return 0;
+    }
+#endif
     /* The core sends the reply after this returns; 200ms lets USB / the link thread send it. */
     k_work_schedule(&reboot_work, K_MSEC(200));
     return 0;
@@ -203,6 +198,11 @@ void conic_zmk_hal_param_changed(void *ctx, uint16_t id, int32_t value) {
     case CONIC_PID_TRACKPAD_TAP_TO_CLICK:
         /* written to the IQS5xx at its next communication window (trackpad_iqs5xx.c) */
         conic_zmk_trackpad_set_tap(value != 0);
+        break;
+    case CONIC_PID_SYSTEM_SECURITY_LOCK:
+        if (conic_zmk_ready()) {
+            conic_zmk_lock_param_changed(value); /* 0: keep ZMK Studio unlocked too (lock.c) */
+        }
         break;
     default:
         break;

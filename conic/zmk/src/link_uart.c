@@ -6,13 +6,15 @@
  *
  *   UART callback (USB work queue)            Conic Link thread
  *   rx: uart_fifo_read -> rx ring  --sem-->   conic_link_on_bytes()
- *   tx: tx ring -> uart_fifo_fill  <-------   conic_link_send() (any thread)
+ *   tx: tx ring -> uart_fifo_fill  <-------   conic_link_send_frame() (system workqueue)
  *
  * rx ring: one producer (callback), one consumer (thread) -> no lock needed.
- * tx ring: several producers (callers of conic_link_send) -> tx_lock; one consumer (callback).
+ * tx ring: producers hold tx_lock; one consumer (callback).
  *
- * conic_link_send() returns -ENOTCONN while the host has not opened the port (DTR low), so
+ * conic_link_send_frame() returns -ENOTCONN while the host has not opened the port (DTR low), so
  * nothing is queued while no app is listening (USB unplugged, Bluetooth only, app closed).
+ * DTR is also checked once a second: when it falls (the app closed the port),
+ * conic_link_closed_hook() runs on the system workqueue.
  */
 
 #include <zephyr/kernel.h>
@@ -37,7 +39,6 @@ RING_BUF_DECLARE(link_rx_ring, CONFIG_CONIC_LINK_RX_BUF_SIZE);
 RING_BUF_DECLARE(link_tx_ring, CONFIG_CONIC_LINK_TX_BUF_SIZE);
 
 static K_SEM_DEFINE(link_rx_sem, 0, 1);
-static K_SEM_DEFINE(link_tx_space_sem, 0, 1);
 static K_MUTEX_DEFINE(link_tx_lock);
 
 static atomic_t link_rx_dropped;
@@ -86,7 +87,6 @@ static void link_uart_cb(const struct device *dev, void *user_data) {
             } else {
                 int sent = uart_fifo_fill(dev, buf, len);
                 ring_buf_get_finish(&link_tx_ring, MAX(sent, 0));
-                k_sem_give(&link_tx_space_sem);
                 if (sent <= 0) {
                     /* CDC-ACM's own buffer is full; it calls us again after the next write. */
                     break;
@@ -94,45 +94,6 @@ static void link_uart_cb(const struct device *dev, void *user_data) {
             }
         }
     }
-}
-
-int conic_link_send(const uint8_t *data, size_t len) {
-    if (!device_is_ready(link_dev)) {
-        return -ENODEV;
-    }
-    if (k_is_in_isr()) {
-        return -EWOULDBLOCK;
-    }
-#if IS_ENABLED(CONFIG_UART_LINE_CTRL)
-    /* No app has the port open (DTR low): do not queue stale bytes for the next open. */
-    uint32_t dtr = 0;
-    if (uart_line_ctrl_get(link_dev, UART_LINE_CTRL_DTR, &dtr) == 0 && !dtr) {
-        return -ENOTCONN;
-    }
-#endif
-
-    const int64_t deadline = k_uptime_get() + CONFIG_CONIC_LINK_TX_TIMEOUT_MS;
-    size_t done = 0;
-
-    k_mutex_lock(&link_tx_lock, K_FOREVER);
-    while (done < len) {
-        done += ring_buf_put(&link_tx_ring, data + done, len - done);
-        uart_irq_tx_enable(link_dev);
-        if (done == len) {
-            break;
-        }
-        int64_t left = deadline - k_uptime_get();
-        if (left <= 0 || k_sem_take(&link_tx_space_sem, K_MSEC(left)) != 0) {
-            break;
-        }
-    }
-    k_mutex_unlock(&link_tx_lock);
-
-    if (done < len) {
-        LOG_WRN("conic link: tx buffer full, sent %u of %u bytes", (unsigned)done,
-                (unsigned)len);
-    }
-    return (int)done;
 }
 
 int conic_link_send_frame(const uint8_t *data, size_t len) {
@@ -191,6 +152,29 @@ static void link_thread_main(void *p1, void *p2, void *p3) {
 K_THREAD_DEFINE(conic_link_thread, CONFIG_CONIC_LINK_THREAD_STACK_SIZE, link_thread_main, NULL,
                 NULL, NULL, CONFIG_CONIC_LINK_THREAD_PRIORITY, 0, 0);
 
+__weak void conic_link_closed_hook(void) {}
+
+#if IS_ENABLED(CONFIG_UART_LINE_CTRL)
+/* Once a second (system workqueue): DTR high -> low = the app closed the port */
+static void dtr_work_cb(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(dtr_work, dtr_work_cb);
+static bool dtr_was_high;
+
+static void dtr_work_cb(struct k_work *work) {
+    ARG_UNUSED(work);
+    uint32_t dtr = 0;
+    if (uart_line_ctrl_get(link_dev, UART_LINE_CTRL_DTR, &dtr) == 0) {
+        bool high = dtr != 0;
+        if (dtr_was_high && !high) {
+            LOG_INF("conic link: port closed");
+            conic_link_closed_hook();
+        }
+        dtr_was_high = high;
+    }
+    k_work_schedule(&dtr_work, K_SECONDS(1));
+}
+#endif
+
 static int conic_link_uart_init(void) {
     if (!device_is_ready(link_dev)) {
         LOG_ERR("conic link: %s is not ready", link_dev->name);
@@ -205,6 +189,9 @@ static int conic_link_uart_init(void) {
 
     uart_irq_rx_enable(link_dev);
     LOG_INF("conic link: listening on %s", link_dev->name);
+#if IS_ENABLED(CONFIG_UART_LINE_CTRL)
+    k_work_schedule(&dtr_work, K_SECONDS(1));
+#endif
     return 0;
 }
 
