@@ -17,7 +17,8 @@ static link_rx got[CONIC_LINK_COUNT];
 static conic_frame_reader got_rd[CONIC_LINK_COUNT];
 
 static void tx_link(void *ctx, uint8_t link, const uint8_t *data, size_t len) {
-    (void)ctx;
+    /* USB の分は練習の相手の tx にも渡す（t_request・t_param_set などがそのまま使えるように） */
+    if (link == CONIC_LINK_USB && two_hal.tx) two_hal.tx(ctx, data, len);
     conic_packet p;
     for (size_t i = 0; i < len; i++) {
         if (!conic_frame_reader_push(&got_rd[link], data[i], &p)) continue;
@@ -340,4 +341,120 @@ TEST(stick_recenter_rearms_when_left_reconnects) {
     conic_stick_center(&s->core, &cx, &cy);
     CHECK_EQ(cx, 60);
     CHECK_EQ(cy, 20);
+}
+
+/* ---------------------------------------------------------------- ロックが働いていない時の Bluetooth */
+
+enum { LOCK_OFF_PARAM, LOCK_OFF_NO_KEY, LOCK_OFF_NO_HAL, LOCK_ON_UNLOCKED };
+
+static conic_sim *lock_mode(int mode) {
+    conic_sim *s = two_links();
+    if (mode == LOCK_OFF_PARAM) CHECK_EQ(t_param_set(s, CONIC_PID_SYSTEM_SECURITY_LOCK, 0), CONIC_ST_OK);
+    if (mode == LOCK_OFF_NO_KEY) conic_set_lock_unavailable(&s->core, true); /* glue は is_unlocked で true を返す */
+    if (mode == LOCK_OFF_NO_HAL) two_hal.is_unlocked = NULL;               /* ロックの無い版 */
+    CHECK(!conic_is_locked(&s->core));
+    return s;
+}
+
+static uint8_t ble_req(conic_sim *s, uint8_t link, uint8_t op, const uint8_t *payload, size_t len) {
+    static uint8_t seq = 100;
+    send_on(s, link, ++seq, op, payload, len);
+    return got[link].last_status;
+}
+
+/* ロックの下の物を、link から一通り頼む。want = 期待する status */
+static void locked_things(conic_sim *s, uint8_t link, uint8_t want) {
+    uint8_t km[13] = {0, 3, 1};
+    conic_binding kp = {CONIC_SIM_BEH_KP, 0x70004 + link, 0};
+    conic_write_binding(km + 3, &kp);
+    conic_binding before = s->km.km[0][3];
+    CHECK_EQ(ble_req(s, link, CONIC_OP_KM_SET, km, 13), want);
+    CHECK_EQ(s->km.km[0][3].param1, want == CONIC_ST_OK ? kp.param1 : before.param1);
+
+    uint8_t ts[3 + 16] = {CONIC_TABLE_MACRO, 9, 0};
+    ts[3 + CONIC_T_MACRO_STEP_COUNT_OFF] = 1;
+    ts[3 + CONIC_T_MACRO_STEPS_OFF] = CONIC_MACRO_STEP_TAP;
+    conic_write_binding(ts + 3 + CONIC_T_MACRO_STEPS_OFF + 1, &kp);
+    const uint8_t *d;
+    int len0 = conic_table_get(&s->core, CONIC_TABLE_MACRO, 9, &d);
+    CHECK_EQ(ble_req(s, link, CONIC_OP_TABLE_SET, ts, sizeof(ts)), want);
+    CHECK_EQ(conic_table_get(&s->core, CONIC_TABLE_MACRO, 9, &d), want == CONIC_ST_OK ? 16 : len0);
+
+    int32_t am0 = t_param_get(s, CONIC_PID_TRACKBALL_AM_LAYER);
+    uint8_t ps[7] = {1};
+    t_put16(ps + 1, CONIC_PID_TRACKBALL_AM_LAYER);
+    t_put32(ps + 3, (uint32_t)(am0 == 5 ? 4 : 5));
+    CHECK_EQ(ble_req(s, link, CONIC_OP_PARAM_SET, ps, 7), want);
+    CHECK_EQ(got[link].last_payload[1 + 2], want);
+    CHECK_EQ(t_param_get(s, CONIC_PID_TRACKBALL_AM_LAYER), want == CONIC_ST_OK ? (am0 == 5 ? 4 : 5) : am0);
+
+    uint8_t all[1] = {0}; /* 全部リセット: ロックの下の am_layer が既定と違う */
+    if (want != CONIC_ST_OK) {
+        int32_t cpi = t_param_get(s, CONIC_PID_TRACKBALL_CPI);
+        CHECK_EQ(ble_req(s, link, CONIC_OP_PARAM_RESET, all, 1), want);
+        CHECK_EQ(t_param_get(s, CONIC_PID_TRACKBALL_CPI), cpi);
+        CHECK_EQ(t_param_get(s, CONIC_PID_TRACKBALL_AM_LAYER), am0);
+    }
+
+    uint8_t prof[1] = {1};
+    uint8_t bt = ble_req(s, link, CONIC_OP_BT_SELECT, prof, 1);
+    if (want == CONIC_ST_OK) CHECK(bt != CONIC_ST_NEEDS_USB && bt != CONIC_ST_LOCKED);
+    else CHECK_EQ(bt, want);
+
+    /* dirty の時の SAVE（割り当てに保存していない変更がある） */
+    conic_sim_advance(s, CONIC_SAVE_MIN_INTERVAL_MS);
+    uint32_t w = s->storage_writes;
+    if (want != CONIC_ST_OK) {
+        s->km_dirty = true;
+        CHECK(conic_lock_dirty(&s->core));
+        CHECK_EQ(ble_req(s, link, CONIC_OP_SAVE, NULL, 0), want);
+        CHECK_EQ(s->storage_writes, w);
+        CHECK(s->km_dirty);
+        CHECK_EQ(ble_req(s, link, CONIC_OP_DISCARD, NULL, 0), want);
+        CHECK(s->km_dirty);
+    } else {
+        CHECK_EQ(ble_req(s, link, CONIC_OP_SAVE, NULL, 0), CONIC_ST_OK);
+    }
+}
+
+TEST(ble_refuses_locked_things_when_lock_is_not_working) {
+    for (int mode = LOCK_OFF_PARAM; mode <= LOCK_OFF_NO_HAL; mode++) {
+        conic_sim *s = lock_mode(mode);
+        CHECK(!conic_lock_active(&s->core));
+        /* 先に USB で am_layer を既定と違う値にしておく（全部リセットの確かめのため） */
+        CHECK_EQ(t_param_set(s, CONIC_PID_TRACKBALL_AM_LAYER, 6), CONIC_ST_OK);
+        locked_things(s, CONIC_LINK_BLE, CONIC_ST_NEEDS_USB);
+        /* ロックの下でない物は Bluetooth からも通る */
+        uint8_t ps[7] = {1};
+        t_put16(ps + 1, CONIC_PID_TRACKBALL_CPI);
+        t_put32(ps + 3, 1200);
+        CHECK_EQ(ble_req(s, CONIC_LINK_BLE, CONIC_OP_PARAM_SET, ps, 7), CONIC_ST_OK);
+        CHECK_EQ(t_param_get(s, CONIC_PID_TRACKBALL_CPI), 1200);
+        CHECK_EQ(ble_req(s, CONIC_LINK_BLE, CONIC_OP_STATUS_GET, NULL, 0), CONIC_ST_OK);
+        CHECK_EQ(ble_req(s, CONIC_LINK_BLE, CONIC_OP_KM_GET, (const uint8_t[]){0, 0, 4}, 3), CONIC_ST_OK);
+        /* 普通のパラメーターだけが変わっている SAVE は通る（ロックの下の変更は先に USB で保存しておく） */
+        s->km_dirty = false;
+        conic_sim_advance(s, CONIC_SAVE_MIN_INTERVAL_MS);
+        CHECK_EQ(ble_req(s, CONIC_LINK_USB, CONIC_OP_SAVE, NULL, 0), CONIC_ST_OK);
+        t_put32(ps + 3, 1400);
+        CHECK_EQ(ble_req(s, CONIC_LINK_BLE, CONIC_OP_PARAM_SET, ps, 7), CONIC_ST_OK);
+        conic_sim_advance(s, CONIC_SAVE_MIN_INTERVAL_MS);
+        CHECK(!conic_lock_dirty(&s->core));
+        CHECK(conic_has_unsaved(&s->core));
+        CHECK_EQ(ble_req(s, CONIC_LINK_BLE, CONIC_OP_SAVE, NULL, 0), CONIC_ST_OK);
+        CHECK(!conic_has_unsaved(&s->core));
+        /* 同じ頼みが USB からは通る */
+        locked_things(s, CONIC_LINK_USB, CONIC_ST_OK);
+    }
+}
+
+TEST(ble_accepts_locked_things_when_lock_works_and_is_open) {
+    conic_sim *s = lock_mode(LOCK_ON_UNLOCKED);
+    CHECK(conic_lock_active(&s->core));
+    locked_things(s, CONIC_LINK_BLE, CONIC_ST_OK);
+    /* ロック中は、どちらの通信路も LOCKED（NEEDS_USB ではない） */
+    t_param_set(s, CONIC_PID_TRACKBALL_AM_LAYER, 6);
+    conic_sim_set_locked(s, true);
+    locked_things(s, CONIC_LINK_BLE, CONIC_ST_LOCKED);
+    locked_things(s, CONIC_LINK_USB, CONIC_ST_LOCKED);
 }

@@ -190,9 +190,9 @@ static int op_param_set(conic_core *c, const conic_packet *p, size_t *n) {
         int32_t v = (int32_t)conic_get_u32(q + 2);
         bool lp = conic_param_needs_unlock(id) && conic_param_index(id) >= 0;
         int32_t before = lp ? conic_param(c, id) : 0;
-        int st = (lp && conic_is_locked(c) && v != before)
-                     ? CONIC_ST_LOCKED /* ロックの下のパラメーターはロック中に変えられない（同じ値はよい） */
-                     : conic_param_set(c, id, v);
+        int refuse = lp && v != before ? conic_lock_refusal(c) : CONIC_ST_OK;
+        int st = refuse ? refuse /* ロックの下のパラメーターはロック中（と、ロックの無い時の Bluetooth）は変えられない */
+                        : conic_param_set(c, id, v);
         if (lp && st == CONIC_ST_OK && conic_param(c, id) != before) c->lock_param_changed = true;
         if (st && !first_err) first_err = st;
         int idx = conic_param_index(id);
@@ -211,15 +211,16 @@ static int op_param_reset(conic_core *c, const conic_packet *p, size_t *n) {
     if (cnt > MAX_LIST || p->len != 1 + 2u * cnt) return CONIC_ST_BAD_ARGS;
     uint16_t done = 0;
     int first_err = CONIC_ST_OK;
-    bool locked = conic_is_locked(c);
+    int refuse = conic_lock_refusal(c);
     if (cnt == 0) {
-        /* 全部: ロック中に、ロックの下のパラメーターのどれかが既定と違えば、何も変えずに LOCKED */
-        for (int i = 0; i < CONIC_PARAM_COUNT && locked; i++) {
+        /* 全部: 断る時（ロック中・ロックの無い時の Bluetooth）に、ロックの下のパラメーターのどれかが既定と違えば、
+         * 何も変えずに断る */
+        for (int i = 0; i < CONIC_PARAM_COUNT && refuse; i++) {
             const conic_param_desc *d = conic_param_desc_at(i);
             if (conic_param_needs_unlock(d->id) && c->param_cur[i] != d->def) {
                 conic_put_u16(c->resp, 0);
                 *n = 2;
-                return CONIC_ST_LOCKED;
+                return refuse;
             }
         }
         for (int i = 0; i < CONIC_PARAM_COUNT; i++) {
@@ -240,8 +241,8 @@ static int op_param_reset(conic_core *c, const conic_packet *p, size_t *n) {
             }
             int32_t def = conic_param_desc_at(idx)->def;
             if (conic_param_needs_unlock(id) && conic_param(c, id) != def) {
-                if (locked) { /* その1件だけ変えない */
-                    if (!first_err) first_err = CONIC_ST_LOCKED;
+                if (refuse) { /* その1件だけ変えない */
+                    if (!first_err) first_err = refuse;
                     continue;
                 }
                 c->lock_param_changed = true;
@@ -712,6 +713,15 @@ bool conic_lock_in_use(const conic_core *c) {
     return c->hal && c->hal->is_unlocked && conic_param(c, CONIC_PID_SYSTEM_SECURITY_LOCK) != 0;
 }
 
+bool conic_lock_active(const conic_core *c) { return conic_lock_in_use(c) && !c->lock_unavailable; }
+
+int conic_lock_refusal(const conic_core *c) {
+    if (conic_is_locked(c)) return CONIC_ST_LOCKED;
+    /* Bluetooth はペアリング済みなら離れた所からも届く: ロックが働いていない時は、ロックの下の物を受けない */
+    if (c->req_link == CONIC_LINK_BLE && !conic_lock_active(c)) return CONIC_ST_NEEDS_USB;
+    return CONIC_ST_OK;
+}
+
 bool conic_is_locked(const conic_core *c) { return conic_lock_in_use(c) && !c->hal->is_unlocked(c->hal->ctx); }
 
 void conic_link_closed_on(conic_core *c, uint8_t link) {
@@ -775,11 +785,12 @@ void conic_handle_packet_from(conic_core *c, uint8_t link, const conic_packet *p
     size_t n = 0;
     int st = CONIC_ST_UNKNOWN_OP;
     bool locked = conic_is_locked(c);
+    int refuse = conic_lock_refusal(c); /* LOCKED（ロック中）・NEEDS_USB（ロックの無い時の Bluetooth）・0 */
     c->lock_param_changed = false;
-    if (locked && conic_op_needs_unlock(p->op)) {
-        st = CONIC_ST_LOCKED; /* 実行しない */
-    } else if (locked && conic_op_locked_when_dirty(p->op) && conic_lock_dirty(c)) {
-        st = CONIC_ST_LOCKED; /* ロックの下の保存していない変更を、ロック中に確定・破棄させない */
+    if (refuse && conic_op_needs_unlock(p->op)) {
+        st = refuse; /* 実行しない */
+    } else if (refuse && conic_op_locked_when_dirty(p->op) && conic_lock_dirty(c)) {
+        st = refuse; /* ロックの下の保存していない変更を、確定・破棄させない */
     } else {
         for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
             if (ops[i].op == p->op) {

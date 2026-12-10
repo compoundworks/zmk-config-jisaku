@@ -45,6 +45,10 @@ void conic_tables_layer_removed(conic_core *c, uint8_t id);
 bool conic_lock_in_use(const conic_core *c);
 /* ロックの下の物（割り当て・レイヤー・表・ロックの下のパラメーター）に保存していない変更があるか */
 bool conic_lock_dirty(const conic_core *c);
+/* ロックが働いている（HAL に is_unlocked があり・security_lock が 1・lock_unavailable でない） */
+bool conic_lock_active(const conic_core *c);
+/* 今の頼みで、ロックの下の物を断るか: CONIC_ST_LOCKED・CONIC_ST_NEEDS_USB・0（受ける） */
+int conic_lock_refusal(const conic_core *c);
 /* HAL の binding_validate に通す（CONIC_ST_*） */
 int conic_binding_check_hal(const conic_core *c, const conic_binding *b);
 

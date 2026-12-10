@@ -133,6 +133,7 @@ HAL（`conic_hal`・NULL の関数は「この版には無い機能」と答え�
 - **返事は、頼みが来た通信路へ返す。**
 - **知らせ（EV_・テレメトリー）は「今の相手」だけへ送る。** 今の相手 = 最後に HELLO を送った通信路。起動の直後は「なし」（HELLO が来るまで知らせは出さない）。別の通信路から HELLO が来たら、今の相手はそちらへ移り、テレメトリーの印は 0 に戻る。今の相手の通信路が閉じたら「なし」になり、印も 0 に戻る。今の相手でない通信路が閉じても、知らせは止まらない。
 - **ロックは通信路によらず1つ。** どの通信路の HELLO でも閉じる。
+- **Bluetooth からの書き換えは、ロックが働いている時だけ受ける**（下の「ロック」の節の「ロックが働いていない時の Bluetooth」）。USB の動きは変わらない。
 - **返事の置き場は1つ**（256 バイト・RAM を増やさないため）。送り直しの頼みが来た時、その間に別の通信路の頼みで置き場が上書きされていたら、中身のある返事は送り直せない: 実行し直さず BUSY を返す（アプリは新しい seq で頼み直す）。中身の無い返事（status だけ）はそのまま送り直す。
 - **HAL**: `tx_link(ctx, link, data, len)` を足した（構造体の最後）。あれば全部これで送る。NULL なら USB の分だけ前からの `tx` で送り、Bluetooth の分は捨てる。HELLO の caps の bit 12（`LINK_BLE`）は `tx_link` がある時だけ立つ。
 - **STATUS に通信路の番号は足していない**: flags の空きは bit 7 の1つだけで、それを「ロックを外すキーが無い」に使ったため。ほかの欄（output など）の空きのビットに入れると、今ある欄の意味が変わるので避けた。アプリは HELLO の caps の `LINK_BLE` で「この版は Bluetooth でもつなげる」事だけが分かり、自分がどの通信路でつないでいるかは自分で知っている。
@@ -169,6 +170,8 @@ ZMK Studio の `&studio_unlock` と同じ考え: キーの動きを変える物�
 - **自動で閉じるまでを延ばす**（HAL の `lock_touch`）のは、ロックが外れている間に、ロックの下の命令が通った時と、ロックの下のパラメーターを変える PARAM_SET・PARAM_RESET が通った時だけ。HELLO・STATUS_GET・読む命令・TELEMETRY_SET・普通の PARAM_SET・SAVE では延ばさない（別のプログラムが STATUS_GET を送り続けるだけで、外れたままにできないように）。
 - ロックの状態が変わった時（`conic_on_lock_changed()`）は、送り直しの覚えを消す（ロックの判定より前の返事を、同じ seq で送り直さない）。
 - **ロック中の変わり方**: TELEMETRY_SET は受けるが KEY の印を落とす（押したキーの位置を流さない）。ロックが閉じた時にも KEY を落とす。BT_INFO はつなぎ先の番地を 0 で返す。STATUS_GET の flags の bit 5 = ロック中。**押したキーの位置以外の知らせ（今のレイヤー・ボールの動き・電池など）は、ロック中も出る**。
+- **ロックが働いていない時の Bluetooth**: 「ロックが働いている」= HAL に `is_unlocked` があり、`security_lock` が 1 で、`lock_unavailable`（STATUS の bit 7）でない時。働いていない時に Bluetooth（`CONIC_LINK_BLE`）から来た「ロックの下の物」は、実行せずに **NEEDS_USB（12）** で断る: ロックの下の命令（`conic_op_needs_unlock`）・ロックの下のパラメーターの値が変わる PARAM_SET（その件だけ）と PARAM_RESET（1件ずつはその件だけ・全部リセットはロックの下の物が1つでも既定と違えば全体）・ロックの下に保存していない変更がある時の SAVE／DISCARD。USB は机の上のケーブルだが、Bluetooth はペアリング済みの相手なら離れた所からも届くため。読む命令・ロックの下でないパラメーター・HELLO・STATUS・TELEMETRY は Bluetooth からも受ける。`security_lock` を 0 → 1 にする PARAM_SET も、ロックの下のパラメーターの変更なので Bluetooth からは断る（USB で入れる）。ロック中は、どちらの通信路も今までどおり LOCKED。
+  - アプリが先に判定する式（STATUS と HELLO に新しい物は足していない。flags の空きが無いため）: `needsUsb = transport == BLE && !((hello.capabilities & LOCKING) && security_lock == 1 && !(status.flags & LOCK_UNAVAILABLE))`。真なら、ロックの下の物の画面に「USB でつないでください」を出す（NEEDS_USB が返った時も同じ）。
 - **ロックを外すキーが無い時**: ZMK につなぐ側は、割り当てに `&studio_unlock` が1つも無い時、ロックを使わない扱いにする（`is_unlocked` がいつも true）。その時は `conic_set_lock_unavailable(c, true)` を呼び、STATUS の flags の bit 7（`LOCK_UNAVAILABLE`）が立つ（変わった時は EV_STATUS）。
 - **残る危険**: ロックが外れている間は、Mac の上のどのプログラムでも（Conic のアプリでなくても）書き換えられる。ロックはキーボードの前にいる人が外した時だけ開く歯止めで、どのアプリが送ったかは見分けない。
 - **HAL**: `is_unlocked`（NULL = いつも外れている・HELLO の LOCKING の印も立たない）・`lock_touch`（NULL = 何もしない）・`binding_validate`（0 = よい・負の数は CONIC_ST_* として返す・NULL = 検査なし。KM_SET と全部の表の binding を、受け取る時と保存から読む時に通す）・`lock_close`（NULL = 何もしない）。
@@ -204,7 +207,7 @@ ZMK Studio の `&studio_unlock` と同じ考え: キーの動きを変える物�
 
 <!-- gen.py: ここから下は定義から作る。手で直さない -->
 
-定義のハッシュ `0xDFA72C37`・決まりの版 1・命令 39・パラメーター 127・表 9
+定義のハッシュ `0x4ECAF6F1`・決まりの版 1・命令 39・パラメーター 127・表 9
 
 ### 命令
 
@@ -254,7 +257,7 @@ ZMK Studio の `&studio_unlock` と同じ考え: キーの動きを変える物�
 
 ### status
 
-0 OK / 1 UNKNOWN_OP / 2 BAD_ARGS / 3 OUT_OF_RANGE / 4 NOT_FOUND / 5 BUSY / 6 NO_SPACE / 7 UNSUPPORTED / 8 PERIPHERAL_UNREACHABLE / 9 INTERNAL / 10 STORAGE / 11 LOCKED
+0 OK / 1 UNKNOWN_OP / 2 BAD_ARGS / 3 OUT_OF_RANGE / 4 NOT_FOUND / 5 BUSY / 6 NO_SPACE / 7 UNSUPPORTED / 8 PERIPHERAL_UNREACHABLE / 9 INTERNAL / 10 STORAGE / 11 LOCKED / 12 NEEDS_USB
 
 ### パラメーター
 

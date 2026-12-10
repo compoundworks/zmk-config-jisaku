@@ -47,7 +47,8 @@
     {"value": 8, "name": "PERIPHERAL_UNREACHABLE", "label": "左手に届かない"},
     {"value": 9, "name": "INTERNAL", "label": "中のエラー"},
     {"value": 10, "name": "STORAGE", "label": "保存のエラー"},
-    {"value": 11, "name": "LOCKED", "label": "キーボードのロック中（キーボードの上でロックを外してから）"}
+    {"value": 11, "name": "LOCKED", "label": "キーボードのロック中（キーボードの上でロックを外してから）"},
+    {"value": 12, "name": "NEEDS_USB", "label": "この通信路では受けない（ロックが働いていない時、Bluetooth からロックの下の物は書けない。USB でつなぐ）"}
   ],
   "capabilities": [
     {"bit": 0, "name": "KEYMAP", "label": "割り当ての読み書き"},

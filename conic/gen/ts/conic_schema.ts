@@ -2,7 +2,7 @@
 /* eslint-disable */
 
 export const PROTOCOL_VERSION = 1;
-export const SCHEMA_HASH = 0xdfa72c37;
+export const SCHEMA_HASH = 0x4ecaf6f1;
 export const CONST = {
   "MAX_PAYLOAD": 256,
   "KEY_COUNT": 62,
@@ -40,6 +40,7 @@ export const Status = {
   "INTERNAL": 9,
   "STORAGE": 10,
   "LOCKED": 11,
+  "NEEDS_USB": 12,
 } as const;
 export const STATUS_LABEL: Record<number, string> = {
   0: "OK",
@@ -54,6 +55,7 @@ export const STATUS_LABEL: Record<number, string> = {
   9: "中のエラー",
   10: "保存のエラー",
   11: "キーボードのロック中（キーボードの上でロックを外してから）",
+  12: "この通信路では受けない（ロックが働いていない時、Bluetooth からロックの下の物は書けない。USB でつなぐ）",
 };
 export const Op = {
   "HELLO": 1,
