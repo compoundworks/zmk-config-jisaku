@@ -42,6 +42,7 @@ BEHAVIORS = [
     ("conic_mod_morph", "conic_mod_morph", 1), ("conic_mod_tap", "conic_mod_tap", 2),
     ("conic_layer_tap", "conic_layer_tap", 2),
     ("conic_aim_tap", "conic_aim_tap", 2), ("conic_boost_tap", "conic_boost_tap", 2),
+    ("conic_sticky_key", "conic_sticky_key", 1), ("conic_sticky_layer", "conic_sticky_layer", 1),
 ]
 BEHAVIOR_ID_BASE, BEHAVIOR_ID_STEP = 0x20, 5
 BEH_ID = {label: BEHAVIOR_ID_BASE + BEHAVIOR_ID_STEP * i for i, (_, label, _) in enumerate(BEHAVIORS)}

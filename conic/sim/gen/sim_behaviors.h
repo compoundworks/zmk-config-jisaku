@@ -2,7 +2,7 @@
 #ifndef CONIC_SIM_BEHAVIORS_H
 #define CONIC_SIM_BEHAVIORS_H
 
-#define CONIC_SIM_BEHAVIOR_COUNT 33
+#define CONIC_SIM_BEHAVIOR_COUNT 35
 #define CONIC_SIM_BEH_KP 0x20 /* key_press */
 #define CONIC_SIM_BEH_KT 0x25 /* key_toggle */
 #define CONIC_SIM_BEH_TRANS 0x2A /* transparent */
@@ -36,5 +36,7 @@
 #define CONIC_SIM_BEH_CONIC_LAYER_TAP 0xB6 /* conic_layer_tap */
 #define CONIC_SIM_BEH_CONIC_AIM_TAP 0xBB /* conic_aim_tap */
 #define CONIC_SIM_BEH_CONIC_BOOST_TAP 0xC0 /* conic_boost_tap */
+#define CONIC_SIM_BEH_CONIC_STICKY_KEY 0xC5 /* conic_sticky_key */
+#define CONIC_SIM_BEH_CONIC_STICKY_LAYER 0xCA /* conic_sticky_layer */
 
 #endif

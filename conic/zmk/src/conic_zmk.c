@@ -102,7 +102,18 @@ SETTINGS_STATIC_HANDLER_DEFINE(conic_bt_name, "conic_bt_name", NULL, NULL, conic
 
 #endif /* CONFIG_CONIC_BT_NAME_SYNC */
 
+
+/* 左右の目印。アプリが UF2 のドライブの CURRENT.UF2 からこの字を探して、どちらの手のファームウェアかを見分ける
+ * （右手用を左手に書く取り違えを防ぐ）。字を変える時は、アプリの flash.identify も合わせる。 */
+#if IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+static const char conic_side_marker[] = "CONIC-SIDE=left;";
+#else
+static const char conic_side_marker[] = "CONIC-SIDE=right;";
+#endif
+
 static int conic_zmk_sys_init(void) {
+    /* 目印がリンクの時に捨てられないよう、1度読む */
+    (void)*(volatile const char *)conic_side_marker;
 #if IS_ENABLED(CONFIG_CONIC_LISTENER_ORDER_CHECK)
     check_listener_order();
 #endif

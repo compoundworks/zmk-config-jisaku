@@ -35,6 +35,8 @@ const conic_sim_behavior conic_sim_behaviors[CONIC_SIM_BEHAVIOR_COUNT] = {
     {0xB6, 2, "conic_layer_tap"}, /* &conic_layer_tap */
     {0xBB, 2, "conic_aim_tap"}, /* &conic_aim_tap */
     {0xC0, 2, "conic_boost_tap"}, /* &conic_boost_tap */
+    {0xC5, 1, "conic_sticky_key"}, /* &conic_sticky_key */
+    {0xCA, 1, "conic_sticky_layer"}, /* &conic_sticky_layer */
 };
 
 const uint8_t conic_sim_default_layer_count = 8;
