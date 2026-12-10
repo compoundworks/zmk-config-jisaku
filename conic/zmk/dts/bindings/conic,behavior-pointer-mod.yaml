@@ -1,0 +1,12 @@
+# Conic: &conic_aim / &conic_boost (behavior_pointer_mod.c)
+
+description: Conic pointer modifier (slow down / speed up pointing while held)
+
+compatible: "conic,behavior-pointer-mod"
+
+include: zero_param.yaml
+
+properties:
+  boost:
+    type: boolean
+    description: Speed up (boost). Without it the behavior slows pointing down (AIM).

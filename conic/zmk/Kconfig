@@ -90,6 +90,38 @@ config CONIC_PERIPHERAL_CMD
 	  stock &bootloader / &sys_reset behaviors on the peripheral through
 	  zmk_split_central_invoke_behavior(), without a key press.
 
+config CONIC_CORE
+	bool "Run the conic core (settings app commands, pointing, encoders)"
+	default y
+	depends on CONIC_CENTRAL
+	select SETTINGS
+	select ZMK_BEHAVIOR_LOCAL_IDS
+	select HWINFO
+	help
+	  Behavior ids in the settings app are ZMK behavior local ids, so they
+	  are on even without ZMK Studio (right_log).
+	  conic/core/src/*.c on the right half, with the HAL in conic/zmk/src
+	  (core_glue.c, hal_*.c, input_processor.c, behavior_*.c, sleep.c).
+
+config CONIC_EVENT_QUEUE_SIZE
+	int "Events waiting for the system workqueue (keys, layers, encoders, ...)"
+	default 64
+	depends on CONIC_CORE
+
+config CONIC_SLEEP
+	bool "Sleep after the conic sleep timeout (run-time, instead of ZMK_IDLE_SLEEP_TIMEOUT)"
+	default y
+	depends on ZMK_SLEEP
+	help
+	  Right: parameter system_sleep_timeout_min. Left: the value the right
+	  sends with the conic_sl behavior. Set ZMK_IDLE_SLEEP_TIMEOUT very large
+	  so that only conic decides.
+
+config CONIC_SLEEP_DEFAULT_MIN
+	int "Left half: sleep timeout until the right half sends one (minutes, 0 = never)"
+	default 30
+	depends on CONIC_SLEEP
+
 module = CONIC
 module-str = conic
 source "subsys/logging/Kconfig.template.log_config"

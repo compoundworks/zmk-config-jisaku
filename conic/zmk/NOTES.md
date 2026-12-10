@@ -185,3 +185,175 @@ zmk_split_central_invoke_behavior(0 /* 左手 = peripheral 0 */, &binding, event
 - `right_log` は Studio が無いので、予備のレイヤー・割り当ての保存（`SETTINGS_STORAGE`）が無い。conic の割り当ての命令はその版では「この版には無い機能」を返すようにする。
 - Bluetooth の通信路（GATT）はまだ無い。
 - settings のキーの頭に `conic_bt_name` を使った（値は保存しない・commit だけ）。第2段で conic の設定を `conic/…` に置く時にぶつからない。
+
+---
+
+# 第2段の前半: 計算部分（conic/core）を ZMK につなぐ（2026-12-10）
+
+## 置いた物
+
+| ファイル | 中身 |
+|---|---|
+| `src/core_glue.c` | 計算部分を1つ持つ・HAL の送る／時刻／保存・settings の読み込み・Conic Link の受け渡し・10ms の tick・1秒ごとの見回り・ZMK の知らせ（レイヤー・USB・BT・出力先・電池）の受け口 |
+| `src/hal_keymap.c` | HAL のキーの割り当て・behavior の一覧・レイヤー。キーの種類（普通・マウス・修飾・レイヤー）の判定 |
+| `src/hal_device.c` | HAL の状態（STATUS）・再起動・BT・出力先・機器の番号（`device_uid` = FICR の DEVICEID）・パラメーターと表が変わった時の処理 |
+| `src/input_processor.c` | `conic,input-processor`（ポインティング）と `conic,virtual-pointer`・CPI |
+| `src/behavior_pointer_mod.c` | `&conic_aim`・`&conic_boost` |
+| `src/behavior_encoder.c` | `&conic_enc`（ローラーとホイール）と、押す・離すを組で出す待ち行列 |
+| `src/sleep.c` | その場で変えられるスリープの時間（左右とも） |
+| `src/behavior_sleep_time.c` | 左手だけ: `conic_sl`（右手から時間を受け取る） |
+| `src/board_defaults.c`・`gen/board_defaults_data.c`・`scripts/board_defaults_to_c.py` | 板の既定の表（コンボ3・マクロ3・回す物の割り当て）。behavior の番号は起動の時に名前から引く |
+| `dts/bindings/*.yaml`・`dts/conic_behaviors.dtsi` | devicetree の定義（keymap から include） |
+| `tests/core-boot/`・`../../.github/workflows/conic-tests.yml` | ZMK の native テスト（GitHub Actions 用。手元では動かせない） |
+| `boards/shields/jisaku/conic_stick.h` | スティックの遊び（左右で共有） |
+
+## どのスレッドで動くか
+
+計算部分を呼ぶのは全部 ZMK の system workqueue（`k_sys_work_q`）。ほかのスレッドは `conic_zmk_post()`（待ち行列 64 件）か、決まった受け渡しの場所に置いて `conic_zmk_kick()` するだけ。
+
+| どこから | スレッド | conic がする事 |
+|---|---|---|
+| 玉・トラックパッド・スティックの input processor | Zephyr の input スレッド（`CONFIG_INPUT_MODE_THREAD`） | 1回分（sync まで）を足し合わせ、spinlock の中で渡す（スティックは 8 件の輪） |
+| キーの listener（`conic_keys.c`） | kscan / 分割の受け取り = system workqueue | 押した時のキーの種類を覚え、`EV_KEY` を待ち行列へ |
+| sensor の behavior（`&conic_enc`） | system workqueue | 回した数を待ち行列へ |
+| レイヤー・USB・BT・出力先の知らせ | 起こした所（たいてい system workqueue） | 待ち行列へ |
+| 電池の知らせ | ZMK の低優先の workqueue | 待ち行列へ |
+| Conic Link の受信 | Conic Link のスレッド | バッファを渡して、system workqueue が読み終えるまで待つ |
+| 起動の時の settings の読み込み | main | ここだけ直接 `conic_init()`（まだ誰も計算部分を使っていない。終わってから「使える」の印を立てる） |
+
+system workqueue の stack は 2048 → 3072 にした（右手の .conf）。
+
+## ポインティングの出し方
+
+`input_listener.c` を読んで決めた事: listener は processor が STOP を返した event を捨て、`sync` の付いた event が来た時に HID の報告を送る。X・Y・WHEEL・HWHEEL・ボタン 0〜4 だけを扱う。
+
+1. 3つの listener（玉・トラックパッド・スティック）の processor を `<&conic_ip 0/1/2>` だけにした（前の temp-layer・scaler・スクロールへの置き換え・層6の上書きは全部外した）。
+2. `conic_ip` は REL の X・Y・WHEEL・HWHEEL を溜めて STOP。sync の付いた event で1回分を system workqueue へ渡す。ボタン（トラックパッドのタップ）はそのまま通す。
+3. system workqueue で `conic_pointing_input`（X・Y）・`conic_pointing_scroll_input`（トラックパッドの2本指）・`conic_stick_input`（スティック）を呼ぶ。
+4. 結果は `conic_vptr`（`conic,virtual-pointer`・processor の無い listener が付いている）に `input_report()` で出す。HID の報告を作るのは ZMK の input listener のまま（input スレッド）。
+5. 向きのキー（KEYS の使い方）は、表8で引いた behavior を `zmk_behavior_invoke_binding()` で押す・離す。押した物は覚えておき、レイヤーが変わった時・左手が切れた時・表8が変わった時に全部離す。
+6. 10ms の tick（`conic_next_tick_ms()` が 0 の間は止める）で慣性スクロール・なめらかさの残り・オートマウスレイヤーを戻す。
+
+起動の直後（計算部分の準備ができるまでの約 0.1 秒）は processor が何もせずに通す。
+
+### スティック
+
+- 左手のドライバー: `mv-min-max = <0>`（端で切らない）・`scale-divisor = <1>`・反転なし・`CONFIG_ANALOG_INPUT_REPORT_INTERVAL_MIN=0`（そのまま）・`sampling-hz = <20>`（そのまま）。単位は「真ん中からのずれ（mV）」（`analog_input.c` の `v = mv - mv_mid`）。
+- **頼まれた「遊び 0」にはしなかった。** 0 にすると、触っていない時のゆれ（±15mV）で 50ms ごとに送り続け、左右の `activity.c` が「触っている」と数えて、どちらも眠らなくなる。遊びを 30mV（`conic_stick.h`）だけ残し、右手の processor が同じ 30 を足し戻す（ドライバーは `|v| ≥ 30` の時 `v ∓ 30` を送る）。計算部分には ±30mV より内側のずれが届かないので、真ん中の補正（`stick_center_*_mv`）で 30mV 未満のずれは見えない。計算部分の内側の遊び（既定 120mV）の方が大きいので、動き始める所は前と同じ。
+- 遊びの中に入るとドライバーが送らなくなるので、150ms 届かなければ `(0,0)` を1回渡す（向きのキーを離すため）。
+
+### CPI とトラックパッドの設定
+
+| 設定 | その場で変わるか |
+|---|---|
+| `trackball_cpi` | 変わる。`sensor_attr_set(玉, SENSOR_CHAN_ALL, PMW3610_ATTR_CPI(=0), cpi)`。ドライバーの準備前は -EBUSY なので 250ms ごとに 20 回までやり直す。既定（800）が devicetree と同じなので、既定のままならセンサーに触らない |
+| `trackpad_tap_to_click` などトラックパッドのドライバーの設定 | 変わらない。IQS5xx のドライバーは devicetree の値を起動の時に1回書くだけで、その場で変える口が無い。組み立て直しが要る |
+
+## 回す物（ローラー・ホイール）
+
+- 全部のレイヤー（予備の4枚も）の `sensor-bindings` を `<&conic_enc 0 &conic_enc 1>` にした。前の `scroll_v`・`scroll_h` は残した（表9の既定の元・`&msc` を keymap に残すため）。
+- `behavior_sensor_rotate_common.c` を読んだ: ZMK は割り当てのある全部のレイヤーに `accept_data` を呼び、角度を `360 / triggers-per-rotation`（今は 36 度）で割った数を出し、余りをセンサーとレイヤーごとに持つ。一番上の有効なレイヤーにだけ `process` を呼ぶ。`&conic_enc` はこの計算を同じに写した（ZMK の常に真になる条件もそのまま）。
+- 回した数 → `conic_encoder_input()`（ばたつき・加速・反転・何回で1回か）→ `conic_encoder_binding()`（表9・空のレイヤーは下へ）→ conic の待ち行列で「押す・20ms・離す」。
+- 待ち行列（64 回分）は押すと離すを1組で入れ、溢れた時は組ごと捨てる。押した後の離すは必ず出る（ZMK の behavior の待ち行列は満杯の時に離すだけ捨てる事があり、`&msc` のスクロールが止まらなくなる）。
+
+## スリープ
+
+- `CONFIG_ZMK_IDLE_SLEEP_TIMEOUT` は組み立ての時の定数なので、約23日（2000000000）にして ZMK は事実上眠らせない。conic が「最後に触った時」（キー・回す物・全部の input event。`activity.c` と同じ元）から数え、1秒ごとに見て、時間を過ぎていて USB の電源が無ければ `activity.c` と同じ手順（`zmk_activity_state_changed(SLEEP)` → `zmk_pm_suspend_devices()` → `sys_poweroff()`。失敗したら `zmk_pm_resume_devices()`）で眠る。どれも ZMK の公開された関数。
+- 右手: パラメーター `system_sleep_timeout_min`（既定 30・0 = 眠らない）。
+- 左手: 右から左へ届く道は behavior を動かす事だけなので、左手に `conic_sl`（名前は 8 文字以内）を置き、右手が `zmk_split_central_invoke_behavior()` で param1 = 分 を送る。送るのは、パラメーターが変わった時と、左手がつながった時。左手は受けた値を settings（`conic/l_sleep`）に書く。届くまでは 30 分（`CONFIG_CONIC_SLEEP_DEFAULT_MIN`）。左手の受け口は動かした後に -ENOTSUP を返すが、害は無い（ZMK の peripheral 側のふるまい）。
+- 眠りに入る時の ZMK の `IDLE`（30 秒）はそのまま ZMK が出す。
+
+## 保存（settings）
+
+- 鍵: パラメーター `conic/p/<番号の16進>`、表 `conic/t/<表>/<位置>`。
+- 起動: 動的な settings handler「conic」を登録する。Zephyr は静的な handler（ZMK の behavior の番号・keymap）の commit の後に動的な handler の commit を呼ぶので、その時には behavior の番号が決まっている。commit の中で: 板の既定の表を作る → `conic_init()`（`storage_read` 無しで呼ぶ＝1件ずつ探さない）→ `settings_load_subtree_direct("conic", …)` で1回だけ全部を読み `conic_storage_put()` → `storage_read` を付ける → 「使える」の印。
+- `storage_read`（起動の後も呼ばれる）: `settings_load_subtree_direct("conic/t/1/3", …)` で鍵を指定して1件を読む。Zephyr の settings には鍵を指定して1件読む関数が無く、これが一番近い（`settings.c` の `settings_load_subtree_direct`: 名前が同じか、その下の物だけ callback に来る。下の物は key が空でないので捨てる）。NVS を頭から読むので遅い（数 ms〜）。
+
+### 32KiB に収まるか（見積もり）
+
+storage の場所は 8 区画 × 4KiB = 32KiB。NVS は1区画を空けておくので、使えるのは約 28KiB。1件は「中身 + 名前 + 8B の目印2つ」くらい。
+
+| 物 | 全部埋めた時 |
+|---|---|
+| conic の表（9 種・238 件・中身 10,688B） | 約 17KB（1件あたり約 28B を足す） |
+| conic のパラメーター（126 個・全部変えた時） | 約 4KB（1件約 32B） |
+| ZMK のキーの割り当て（12 レイヤー × 62 キーを全部変えた時） | 約 30KB（1件約 40B） |
+| behavior の番号の表 | 約 2KB |
+| BT の接続先 | 約 1KB |
+
+**全部を埋めると約 54KB で、収まらない。** 普段の使い方（表は数十件・割り当ては数十キー）なら数 KB で収まる。区画が埋まると NVS は古い物を詰め直すが、生きている物だけで 28KB を超えると保存が失敗する（`storage_write` は STORAGE のエラーを返す）。案: storage の場所を広げる（xiao の partition を変える。今の settings は消える）か、表の上限を小さくする。
+
+## behavior の番号
+
+- HAL の behavior の id = ZMK の behavior の local id（`CONFIG_ZMK_BEHAVIOR_LOCAL_IDS`・settings の表の型。`CONIC_CORE` が選ぶので Studio の無い `right_log` でも同じ）。名前 = devicetree の node の名前（`key_press`・`mouse_scroll` など）。
+- local id は 1 から付き、間が空く事がある。計算部分は KM_SET と表の behavior を「`behavior < behavior_count`」で調べるので、`behavior_count` = 一番大きい local id + 1 とし、使われていない id には名前の無い物（parameter 0 個）を返す。**計算部分へのお願い**: 「数より小さいか」でなく「その id があるか」で調べてほしい。
+- 練習の相手（sim）の名前は `kp` などの短い名前、実機は `key_press` などの node の名前で、違う。
+- 空（0xFFFF）: ZMK から読んで behavior の無い所は 0xFFFF。0xFFFF を書くと `&trans` を書く（ZMK の keymap は「空」を持てないため）。`&none` と `&trans` はそれぞれ自分の local id を持つ。
+
+## キーの種類（オートマウスレイヤー用）
+
+ZMK の `zmk_keymap_position_state_changed()` と同じ順（上のレイヤーから、有効な物だけ、`&trans` と空は飛ばす）で押した時の binding を引き、`mouse_key_press` = マウス、`momentary_layer`・`layer_tap`・`toggle_layer`・`to_layer`・`sticky_layer` = レイヤー、`key_press` の 0xE0〜0xE7・`conic_aim`・`conic_boost` = 修飾、ほか = 普通。離す時は押した時の種類を使う。
+
+## レイヤーの並び順
+
+ZMK には並び順が変わった（Studio の並べ替え・足す・消す）事の知らせが無い（`keymap.c` は `keymap_layer_orders` を書き換えるだけ）。なので次の時に `conic_on_layer_order_changed()` を呼ぶ: 起動の読み込みの後・レイヤーの状態が変わるたび・Conic Link の命令を読む前・知らせ（telemetry）が入っている間の1秒ごと。
+
+## HAL で作らなかった物
+
+| 関数 | 理由 |
+|---|---|
+| `bt_clear` の「今のでない1つの接続先」 | ZMK が消せるのは今の接続先（`&bt BT_CLR`）か全部だけ。UNSUPPORTED を返す |
+| `km_set`・`km_save` などと、レイヤーの名前・並べ替え・足す・消す | Studio の無い組み立て（`right_log`）では ZMK に口が無いので付けない（計算部分が UNSUPPORTED を返す） |
+
+## 前とふるまいが違う所
+
+| 所 | 前 | 今 |
+|---|---|---|
+| オートマウスレイヤー | ZMK の temp-layer: 最後に動かしてから 0.7 秒で消える（ドラッグ中でも） | 計算部分: マウスのキーを押している間は消さない。0.7 秒は 10ms の tick で見る |
+| スティックの小さい傾き | ドライバーが毎回 300 で割って端数を捨てた | 計算部分が端数を持ち越すので、小さい〜中くらいの傾きで前より少し動く。いっぱいに倒した時の速さは同じ |
+| スティックの遊び | 120mV（ドライバー） | 30mV（ドライバー）+ 120mV（計算部分・同じ値） |
+
+## 組み立ての結果（2026-12-10・全部 `-p`）
+
+| 名前 | 結果 | UF2 | FLASH / RAM | 第1段 |
+|---|---|---|---|---|
+| right | 通った | 617,984 | 308,844 B / 113,914 B | 556,032（277,880 / 93,314） |
+| left | 通った | 360,448 | 176 KB / 35,252 B | 359,424 |
+| reset | 通った | 99,328 | 49,512 / 11,640 | 99,328 |
+| right_log | 通った | 710,656 | 355,076 / 102,460 | 643,584 |
+| left_log | 通った | 449,536 | 224,620 / 48,484 | 447,488 |
+
+- right: FLASH +30,964 B・RAM +20,600 B。RAM の内訳: 計算部分 14,280 B（`conic_zmk_core`）・system workqueue の stack +1,024・回す物の待ち行列 1,280・その他（待ち行列・受け渡し・余り）約 4KB。
+- 警告: conic のファイル（`conic/`・`boards/`・`config/`）からは 0。残っている警告は第1段と同じ種類（Kconfig の非推奨・PMW3610 のドライバー・`reset` と `right_log` の ZMK の keymap.c）。
+- listener の順番: `right`・`right_log` とも `conic_keys` が `zmk_position_state_changed` の 0 番（組み立ての後の検査）。
+- devicetree から作られた物（`zephyr.dts` と ELF の `__device_dts_ord_*`）: `conic_input_processor`・`conic_virtual_pointer`・`conic_aim`・`conic_boost`・`conic_enc` は device がある。input listener は 7 個（conic_vptr・玉・トラックパッド・スティック・ZMK のマウスの3つ）。settings handler は `conic_settings_handler`（動的に登録）。`conic_sl` は右手では device を作らない（左手で作る）。
+- 計算部分のテスト（`make test-c`）: 73 本・失敗 0。
+
+## ZMK の native テスト（GitHub Actions）
+
+- `native_posix_64` は macOS で組み立てられないので、手元では動かしていない。
+- `.github/workflows/conic-tests.yml`: ZMK の `test.yml` と同じ container（`zmkfirmware/zmk-build-arm:3.5`）で `config/west.yml` から west の作業場を作り、`ZMK_EXTRA_MODULES=.`（この repo）で `zmk/app/run-test.sh conic/zmk/tests` を動かす。
+- `tests/core-boot`: 計算部分が起動し（ログ「conic: core ready」）、`&kp B` の押す・離すが前と同じに出るか。**まだ一度も動かしていない**ので、初回は直しが要るかもしれない（ログの並び・native_posix で `hal_device.c` の USB／BT の部分が組み立てられるか）。
+
+## 実機で確かめる事（手順つき）
+
+1. **起動して普通に打てる**: 右手を書き込み、USB でつなぎ、`right_log` なら USB のログに `conic: core ready (… stored entries …)` が出る。キーを打って前と同じ文字が出る。
+2. **玉の速さが前と同じ**: 第1段のファームと並べて、同じ距離を転がしてカーソルの動く量を比べる（既定 CPI 800・1対1）。
+3. **層6で玉がスクロール**: 層6を押しながら転がし、前と同じ量（1/8）でスクロールする。
+4. **オートマウスレイヤー**: 玉を動かすと層7が開き、止めて約 0.7 秒で閉じる。マウスのボタンを押したままの間は閉じない（ここは前と違う）。層7のキーを押した後も期待どおりか。
+5. **スティック**: 触っていない時にカーソルもスクロールも動かない（ゆれ ±15mV < 遊び 30mV）。普段はスクロール、層6でカーソル。いっぱいに倒した時の速さが前と同じ。小さく倒すと前より少し動く。指を離すと止まる。
+6. **左右とも眠る**: スリープの時間を 1 分にして（Conic のアプリの `system_sleep_timeout_min`）、USB を抜いた右手と左手が1分後に眠り、キーで起きる。スティックのゆれで眠れなくならないか。左手は右手とつながってから1分の値を受け取る。0 にすると眠らない。
+7. **ローラーとホイール**: 1目盛りで1回スクロールする（前と同じ）。速く回し続けて、止めた時にスクロールが止まる（止まらなくならない）。全部のレイヤーで同じ。
+8. **トラックパッド**: カーソル・1本指タップ＝左クリック・2本指タップ＝右クリック・2本指スクロールが前と同じ。
+9. **CPI**: アプリで `trackball_cpi` を 1600 にすると玉が速くなり、再起動しても残る。
+10. **向きのキー（KEYS の使い方）**: スティックの使い方を KEYS にして、倒した方向のキーが押され、離すと離れる。倒したままレイヤーを変える・左手の電源を切ると、キーが離れる（押しっぱなしにならない）。
+11. **BT・出力先・再起動**: アプリから BT の接続先を変える・USB と BT を切り替える・右手／左手を書き込み待ちにする。返事が届いてから再起動する。
+12. **保存**: パラメーターと表を変えて SAVE し、電源を入れ直して残る。
+
+## 後半（打鍵のふるまい）を作る人へ
+
+- キーの event は `conic_keys.c` の listener（一番前）で、今は種類を付けて `conic_on_key` へ送るだけ（必ず BUBBLE）。コンボ・ホールドを計算部分で決めるなら、ここで止めて（`ZMK_EV_EVENT_HANDLED`）後で出し直す作りになる。その時は種類の判定（`conic_zmk_key_class`）を押した時に1回だけにしているのを崩さない事。
+- 計算部分を呼ぶのは system workqueue だけ（`conic_zmk_post()` で渡す）。listener は system workqueue で動くが、直接呼ぶ前に `conic_zmk_on_sysq()` を確かめる。
+- 表のコンボ・マクロは中身が入っている（`board_defaults`）が、まだ動かしていない。devicetree の ZMK のコンボ・マクロは残してある。両方を動かすと2回出るので、表の方を動かす時に devicetree の方を消す。
+- behavior を押す時は `conic_zmk_binding_to_zmk()` で ZMK の binding にする（local id → device の名前）。
+- 向きのキーの position は `ZMK_VIRTUAL_KEY_POSITION_BEHAVIOR_INPUT_PROCESSOR(装置, 向き)`、回す物は `ZMK_VIRTUAL_KEY_POSITION_SENSOR(番号)`。

@@ -1,0 +1,50 @@
+# conic: ZMK native tests (native_posix_64) for conic/zmk. Linux only: native_posix does not
+# build on macOS. Same container and runner as ZMK's own .github/workflows/test.yml.
+name: Conic ZMK tests
+
+on:
+  push:
+    paths:
+      - ".github/workflows/conic-tests.yml"
+      - "conic/**"
+      - "config/west.yml"
+  workflow_dispatch:
+
+jobs:
+  run-tests:
+    runs-on: ubuntu-latest
+    container:
+      image: docker.io/zmkfirmware/zmk-build-arm:3.5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Cache west modules
+        uses: actions/cache@v4
+        with:
+          path: |
+            modules/
+            tools/
+            zephyr/
+            zmk/
+          key: ${{ runner.os }}-conic-west-${{ hashFiles('config/west.yml') }}
+        timeout-minutes: 2
+        continue-on-error: true
+      - name: Initialize workspace (west init)
+        run: west init -l config || true
+      - name: Update modules (west update)
+        run: west update --fetch-opt=--filter=tree:0
+      - name: Export Zephyr CMake package (west zephyr-export)
+        run: west zephyr-export
+      - name: Run conic tests
+        env:
+          ZMK_SRC_DIR: zmk/app
+          ZMK_BUILD_DIR: build
+          ZMK_EXTRA_MODULES: .
+          ZMK_TESTS_VERBOSE: "1"
+        run: zmk/app/run-test.sh conic/zmk/tests
+      - name: Archive logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: conic-test-logs
+          path: build/tests/**/*.log

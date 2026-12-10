@@ -4,6 +4,7 @@
  */
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 #include "jisaku.dtsi"
+#include "conic_stick.h"
 
 &kscan0 {
     col-gpios
@@ -27,28 +28,32 @@
 };
 
 / {
+    /*
+     * 2026-12-10 conic: 速さ・向き・遊び・範囲の計算は右手の conic（計算部分）がする。ドライバーは
+     * 「真ん中からのずれ（mV）」をそのまま送る（割らない・反転しない・端で切らない）。遊びだけは小さく残す
+     * （conic_stick.h）: 0 にするとゆれで 50ms ごとに送り続け、左右とも眠れなくなるため。
+     * 前の値: mv-min-max 1600・mv-deadzone 120・scale-divisor 300・invert（今は conic の既定の値が同じ物を持つ）
+     */
     anin0: analog_input_0 {
         compatible = "zmk,analog-input";
         sampling-hz = <20>;   /* 2026-11-29: 1回の読み取りで 1 以上にするため回数を減らし、割る数を小さくした */
         x-ch {
             io-channels = <&adc 2>;
             mv-mid = <1887>;
-            mv-min-max = <1600>;
-            mv-deadzone = <120>;
+            mv-min-max = <0>;
+            mv-deadzone = <CONIC_STICK_GATE_MV>;
             scale-multiplier = <1>;
-            scale-divisor = <300>;
-            invert;
+            scale-divisor = <1>;
             evt-type = <INPUT_EV_REL>;
             input-code = <INPUT_REL_X>;
         };
         y-ch {
             io-channels = <&adc 3>;
             mv-mid = <1462>;
-            mv-min-max = <1600>;
-            mv-deadzone = <120>;
+            mv-min-max = <0>;
+            mv-deadzone = <CONIC_STICK_GATE_MV>;
             scale-multiplier = <1>;
-            scale-divisor = <300>;
-            invert;
+            scale-divisor = <1>;
             evt-type = <INPUT_EV_REL>;
             input-code = <INPUT_REL_Y>;
         };

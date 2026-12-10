@@ -1,0 +1,28 @@
+/*
+ * Conic behaviors (conic/zmk). Included from the keymap.
+ */
+/ {
+    behaviors {
+        conic_aim: conic_aim {
+            compatible = "conic,behavior-pointer-mod";
+            #binding-cells = <0>;
+            display-name = "Conic AIM";
+        };
+        conic_boost: conic_boost {
+            compatible = "conic,behavior-pointer-mod";
+            #binding-cells = <0>;
+            boost;
+            display-name = "Conic boost";
+        };
+        conic_enc: conic_enc {
+            compatible = "conic,behavior-encoder";
+            #sensor-binding-cells = <1>;
+            tap-ms = <20>;
+        };
+        /* the right half runs this on the left (split); name must stay <= 8 characters */
+        conic_sl: conic_sl {
+            compatible = "conic,behavior-sleep-time";
+            #binding-cells = <1>;
+        };
+    };
+};

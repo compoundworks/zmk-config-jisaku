@@ -1,0 +1,19 @@
+# Conic: the roller and wheel sensor binding (behavior_encoder.c).
+# sensor-bindings = <&conic_enc 0 &conic_enc 1>; the cell is the conic encoder number.
+
+description: Conic encoder (table 9 decides what each detent taps)
+
+compatible: "conic,behavior-encoder"
+
+properties:
+  "#sensor-binding-cells":
+    type: int
+    required: true
+    const: 1
+  tap-ms:
+    type: int
+    default: 20
+    description: Time between press and release of each tap.
+
+sensor-binding-cells:
+  - param1

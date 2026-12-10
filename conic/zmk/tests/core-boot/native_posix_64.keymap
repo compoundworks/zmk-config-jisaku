@@ -1,0 +1,28 @@
+/*
+ * conic: the core starts on ZMK (settings commit -> conic_init) and typing is unchanged.
+ * Run on Linux / GitHub Actions only (native_posix_64 does not build on macOS):
+ *   ZMK_EXTRA_MODULES=<zmk-config> ZMK_SRC_DIR=zmk/app zmk/app/run-test.sh conic/zmk/tests/core-boot
+ */
+#include <dt-bindings/zmk/keys.h>
+#include <behaviors.dtsi>
+#include <dt-bindings/zmk/kscan_mock.h>
+
+/ {
+    keymap {
+        compatible = "zmk,keymap";
+
+        default_layer {
+            bindings = <
+                &kp B &none
+                &none &none
+            >;
+        };
+    };
+};
+
+&kscan {
+    events = <
+        ZMK_MOCK_PRESS(0,0,10)
+        ZMK_MOCK_RELEASE(0,0,10)
+    >;
+};

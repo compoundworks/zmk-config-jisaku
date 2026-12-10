@@ -102,7 +102,7 @@ SETTINGS_STATIC_HANDLER_DEFINE(conic_bt_name, "conic_bt_name", NULL, NULL, conic
 
 #endif /* CONFIG_CONIC_BT_NAME_SYNC */
 
-static int conic_init(void) {
+static int conic_zmk_sys_init(void) {
 #if IS_ENABLED(CONFIG_CONIC_LISTENER_ORDER_CHECK)
     check_listener_order();
 #endif
@@ -110,4 +110,4 @@ static int conic_init(void) {
     return 0;
 }
 
-SYS_INIT(conic_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
+SYS_INIT(conic_zmk_sys_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);

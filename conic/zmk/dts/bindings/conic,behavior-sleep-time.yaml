@@ -1,0 +1,7 @@
+# Conic (left half): receives the sleep timeout in minutes from the right half (behavior_sleep_time.c)
+
+description: Conic sleep timeout receiver
+
+compatible: "conic,behavior-sleep-time"
+
+include: one_param.yaml

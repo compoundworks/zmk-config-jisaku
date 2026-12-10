@@ -1,0 +1,88 @@
+/*
+ * Conic: shared declarations between the conic/zmk sources (not a public API).
+ *
+ * Threading rule (conic core README: one conic_core is used from one thread):
+ * every call into the conic core happens on ZMK's system workqueue (k_sys_work_q).
+ * Other threads (input thread, Conic Link thread, BT RX, ZMK low-priority queue, ZMK Studio's
+ * RPC thread, main during settings_load) only post into queues and submit conic_zmk_kick().
+ * The one exception is boot: conic_init() and the settings load run on main inside the settings
+ * commit handler, before `conic_zmk_ready()` becomes true; nothing on the workqueue touches the
+ * core until then.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include <zephyr/kernel.h>
+
+#include <conic/conic.h>
+#include <drivers/behavior.h>
+
+extern conic_core conic_zmk_core;
+
+bool conic_zmk_ready(void);
+bool conic_zmk_on_sysq(void);
+/* Ask the main work item (system workqueue) to run: drains the event queue, link bytes, pointing. */
+void conic_zmk_kick(void);
+/* Re-arm the 10ms tick if the core wants one (call after any core call that can start one). */
+void conic_zmk_schedule_tick(void);
+/* conic_log from the system workqueue (no-op before the core is ready) */
+void conic_zmk_log(uint8_t level, const char *fmt, ...);
+
+/* ---- events posted to the main work item ---- */
+enum conic_zmk_ev_type {
+    CONIC_ZMK_EV_KEY = 1,   /* a = position, b = pressed, c = key class */
+    CONIC_ZMK_EV_LAYER,     /* layer state changed */
+    CONIC_ZMK_EV_STATUS,    /* USB / BLE / output / battery changed */
+    CONIC_ZMK_EV_MOD,       /* a = 0 aim / 1 boost, b = pressed */
+    CONIC_ZMK_EV_ENCODER,   /* a = encoder, c = signed steps (triggers) */
+};
+
+struct conic_zmk_ev {
+    uint8_t type;
+    uint8_t a;
+    uint8_t b;
+    int8_t c;
+    uint32_t t;
+};
+
+/* Safe from any thread except ISRs. Returns false when the queue was full (event dropped). */
+bool conic_zmk_post(const struct conic_zmk_ev *ev);
+
+/* ---- HAL pieces (hal_*.c) ---- */
+void conic_zmk_hal_keymap_fill(conic_hal *hal);
+void conic_zmk_hal_device_fill(conic_hal *hal);
+void conic_zmk_hal_param_changed(void *ctx, uint16_t id, int32_t value);
+void conic_zmk_hal_table_changed(void *ctx, uint8_t table, uint16_t index);
+bool conic_zmk_left_connected(void);
+/* Convert a conic binding (behavior = ZMK local id) to a ZMK binding. false if empty / unknown. */
+bool conic_zmk_binding_to_zmk(const conic_binding *in, struct zmk_behavior_binding *out);
+/* Key class (CONIC_KEY_CLASS_*) of the binding a press at `position` resolves to right now. */
+uint8_t conic_zmk_key_class(uint32_t position);
+
+/* ---- pointing (input_processor.c) ---- */
+void conic_zmk_input_drain(void);
+void conic_zmk_pointing_emit(uint8_t dev, const conic_pointing_out *out);
+/* Release every direction key that pointing has pressed (layer change, disconnect). */
+void conic_zmk_pointing_release_keys(void);
+void conic_zmk_pointing_apply_cpi(int32_t cpi);
+
+/* ---- encoders (behavior_encoder.c) ---- */
+void conic_zmk_encoder_handle(uint8_t encoder, int8_t steps, uint32_t t);
+
+/* ---- sleep (sleep.c) ---- */
+#if IS_ENABLED(CONFIG_CONIC_SLEEP)
+void conic_zmk_note_activity(void);
+void conic_zmk_sleep_check(void);
+uint32_t conic_zmk_sleep_timeout_ms(void);
+#if IS_ENABLED(CONFIG_CONIC_CORE) && IS_ENABLED(CONFIG_ZMK_SPLIT)
+void conic_zmk_send_left_sleep(void);
+#else
+static inline void conic_zmk_send_left_sleep(void) {}
+#endif
+#else
+static inline void conic_zmk_note_activity(void) {}
+static inline void conic_zmk_sleep_check(void) {}
+static inline void conic_zmk_send_left_sleep(void) {}
+#endif

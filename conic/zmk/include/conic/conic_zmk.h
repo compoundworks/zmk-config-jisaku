@@ -39,4 +39,10 @@ int conic_peripheral_reset(void);
  */
 void conic_link_on_bytes(const uint8_t *data, size_t len);
 int conic_link_send(const uint8_t *data, size_t len);
+/*
+ * Queue one whole frame without waiting (for the system workqueue): either all `len` bytes are
+ * queued (returns len) or none (-ENOSPC when the transmit buffer has no room, -ENOTCONN while no
+ * app has the port open, -EBUSY if another sender holds the buffer for more than 5 ms).
+ */
+int conic_link_send_frame(const uint8_t *data, size_t len);
 #endif

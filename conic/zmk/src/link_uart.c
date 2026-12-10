@@ -135,6 +135,37 @@ int conic_link_send(const uint8_t *data, size_t len) {
     return (int)done;
 }
 
+int conic_link_send_frame(const uint8_t *data, size_t len) {
+    if (!device_is_ready(link_dev) || k_is_in_isr()) {
+        return -ENODEV;
+    }
+#if IS_ENABLED(CONFIG_UART_LINE_CTRL)
+    uint32_t dtr = 0;
+    if (uart_line_ctrl_get(link_dev, UART_LINE_CTRL_DTR, &dtr) == 0 && !dtr) {
+        return -ENOTCONN;
+    }
+#endif
+    if (k_mutex_lock(&link_tx_lock, K_MSEC(5)) != 0) {
+        return -EBUSY;
+    }
+    int ret;
+    if (ring_buf_space_get(&link_tx_ring) < len) {
+        ret = -ENOSPC; /* all or nothing: a partial frame would break the framing */
+    } else {
+        ret = (int)ring_buf_put(&link_tx_ring, data, len);
+        uart_irq_tx_enable(link_dev);
+    }
+    k_mutex_unlock(&link_tx_lock);
+    if (ret == -ENOSPC) {
+        static uint32_t last_warn;
+        if (k_uptime_get_32() - last_warn > 1000) {
+            last_warn = k_uptime_get_32();
+            LOG_WRN("conic link: tx buffer full, frame of %u bytes dropped", (unsigned)len);
+        }
+    }
+    return ret;
+}
+
 static void link_thread_main(void *p1, void *p2, void *p3) {
     ARG_UNUSED(p1);
     ARG_UNUSED(p2);

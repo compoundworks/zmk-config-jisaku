@@ -5,6 +5,7 @@
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 #include <input/processors.dtsi>
 #include "jisaku.dtsi"
+#include "conic_stick.h"
 
 &default_transform {
     col-offset = <7>;
@@ -102,34 +103,45 @@
 };
 
 / {
-    /* 玉: 普段はカーソル。動かすと 0.7 秒だけ「マウス」の層（7）が開く。「スクロール」の層（6）では縦横のスクロール */
+    /*
+     * 2026-12-10 conic: 玉・トラックパッド・スティックの動きは conic（計算部分）が決める。前の ZMK の
+     * input processor（0.7 秒だけマウスの層 7・層 6 で玉はスクロール（1/8）・スティックは普段スクロール／層 6 でカーソル）は
+     * conic の既定の値（表7・オートマウスレイヤー 7・700ms）に移した。conic_ip の数字は conic の装置の番号
+     * （0 玉・1 トラックパッド・2 スティック）。結果は conic_vptr から ZMK のマウスの報告として出る
+     */
+    conic_ip: conic_input_processor {
+        compatible = "conic,input-processor";
+        #input-processor-cells = <1>;
+        output-device = <&conic_vptr>;
+        stick-gate-mv = <CONIC_STICK_GATE_MV>;
+    };
+
+    conic_vptr: conic_virtual_pointer {
+        compatible = "conic,virtual-pointer";
+    };
+
+    conic_vptr_listener: conic_vptr_listener {
+        compatible = "zmk,input-listener";
+        device = <&conic_vptr>;
+    };
+
     trackball_listener: trackball_listener {
         compatible = "zmk,input-listener";
         device = <&trackball>;
-        input-processors = <&zip_temp_layer 7 700>;
-
-        scroller {
-            layers = <6>;
-            input-processors = <&zip_xy_scaler 1 8 &zip_xy_to_scroll_mapper>;   /* 先に小さくしてからスクロールに変える */
-        };
+        input-processors = <&conic_ip 0>;
     };
 
-    /* トラックパッド: カーソル・1本指タップ＝左クリック・2本指タップ＝右クリック・2本指でスクロール */
+    /* トラックパッド: 1本指タップ＝左クリック・2本指タップ＝右クリック（ボタンはそのまま通す）・2本指でスクロール */
     trackpad_listener: trackpad_listener {
         compatible = "zmk,input-listener";
         device = <&trackpad>;
+        input-processors = <&conic_ip 1>;
     };
 
-    /* 左のスティック: 普段はスクロール（MeKaBu と同じ）。「スクロール」の層（6）ではカーソル */
     stick_listener: stick_listener {
         compatible = "zmk,input-listener";
         device = <&stick_split>;
-        input-processors = <&zip_xy_to_scroll_mapper>;
-
-        pointer {
-            layers = <6>;
-            input-processors = <&zip_xy_scaler 1 1>;
-        };
+        input-processors = <&conic_ip 2>;
     };
 };
 

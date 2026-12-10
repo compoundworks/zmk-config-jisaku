@@ -1,0 +1,6 @@
+# Conic: the input device that pointing results are reported on (input_processor.c).
+# Give it its own zmk,input-listener without processors.
+
+description: Conic virtual pointer (reports from the conic core)
+
+compatible: "conic,virtual-pointer"

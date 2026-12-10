@@ -1,0 +1,20 @@
+# Conic: pointing (conic/zmk/src/input_processor.c). One node; the cell is the conic device
+# (0 trackball, 1 trackpad, 2 stick). Replaces ZMK's scaler / transform / temp-layer processors.
+
+description: Conic pointing input processor
+
+compatible: "conic,input-processor"
+
+include: ip_one_param.yaml
+
+properties:
+  output-device:
+    type: phandle
+    required: true
+    description: The conic,virtual-pointer node the results are reported on.
+  stick-gate-mv:
+    type: int
+    default: 0
+    description: >
+      The left half's analog-input mv-deadzone (mV). The driver subtracts it from every value;
+      conic adds it back so that the core sees the stick offset in mV.

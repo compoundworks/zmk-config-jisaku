@@ -1,0 +1,2 @@
+s/.*conic: core ready.*/conic: core ready/p
+s/.*hid_listener_keycode_//p
