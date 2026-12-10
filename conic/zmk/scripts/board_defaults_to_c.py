@@ -39,6 +39,8 @@ def binding_offsets(table: int, data: bytes) -> list[int]:
         return [5 + 11 * i + 1 for i in range(data[4])]
     if table == 9:  # encoder_layer: 0:cw / 10:ccw
         return [0, 10]
+    if table == 3:  # hold_tap: no binding
+        return []
     raise ValueError(f"表{table} の binding の位置を知らない")
 
 
@@ -53,6 +55,12 @@ def render() -> str:
     for i, (n, steps) in enumerate(macros):
         entries.append((2, i, n, gen.encode_entry(model, "macro", {
             "step_count": len(steps), "steps": [{"kind": 0, "binding": s} for s in steps]})))
+    # 表3 #2 = AIM・速くするの長押し（&conic_aim_tap・&conic_boost_tap、conic/zmk/dts/conic_typing_pointer.dtsi）。
+    # 型は hold-preferred: 押している間ずっと効かせたい物（ポインターを遅く・速く）なので、200ms を待たずに
+    # 別のキーが押されたら長押しに決める。quick_tap 0: 続けて押すのも長押しとして使う（&mt の 150 は文字の連打のため）。
+    # #0 (&conic_mod_tap) = balanced 200/150、#1 (&conic_layer_tap) = tap-preferred 200/150 は定義の既定（conic_link.json）
+    entries.append((3, 2, "AIM / boost hold-tap", gen.encode_entry(model, "hold_tap", {
+        "flavor": 0, "tapping_term_ms": 200, "quick_tap_ms": 0, "prior_idle_ms": 0})))
     for enc, sname in enumerate(("scroll_v", "scroll_h")):
         cw, ccw = sensors[sname]
         entries.append((9, enc * model["consts"]["LAYER_CAPACITY"], f"{sname} (layer 0)",

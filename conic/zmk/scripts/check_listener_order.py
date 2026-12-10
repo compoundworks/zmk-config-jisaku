@@ -20,6 +20,12 @@ MUST_FOLLOW = ("behavior_hold_tap", "combo", "keymap")
 # conic typing (src/typing_*.c): the same relative order as ZMK's hold-tap -> combo -> tap-dance,
 # all after conic_keys and before keymap (each only if it is linked)
 TYPING_CHAIN = ("conic_keys", "conic_hold_tap", "conic_combo", "conic_tap_dance", "keymap")
+# keycode_state_changed: ZMK's order is hold-tap -> sticky key -> caps word -> key repeat -> HID.
+# conic's hold-tap and sticky key keep that place (the conic combo's keycode listener only
+# notes the time and is placed between them; see NOTES.md)
+KEYCODE_EVENT = "zmk_keycode_state_changed"
+KEYCODE_CHAIN = ("conic_hold_tap", "conic_sticky_key", "behavior_caps_word", "behavior_key_repeat",
+                 "hid_listener")
 
 
 def main() -> int:
@@ -69,6 +75,16 @@ def main() -> int:
             ok = False
         else:
             report.append(f"ok: {a_mod} before {b_mod}")
+
+    kc_order = [mod for _, mod, ev in subs if ev == KEYCODE_EVENT]
+    report += ["", f"# {KEYCODE_EVENT} listeners in call order", *kc_order, ""]
+    kc_chain = [m for m in KEYCODE_CHAIN if m in kc_order]
+    for a_mod, b_mod in zip(kc_chain, kc_chain[1:]):
+        if kc_order.index(a_mod) > kc_order.index(b_mod):
+            report.append(f"FAIL: {a_mod} is after {b_mod} ({KEYCODE_EVENT})")
+            ok = False
+        else:
+            report.append(f"ok: {a_mod} before {b_mod} ({KEYCODE_EVENT})")
 
     text = "\n".join(report) + "\n"
     if args.out:

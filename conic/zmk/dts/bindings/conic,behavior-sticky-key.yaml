@@ -1,0 +1,23 @@
+# Conic: sticky key whose release time is the conic parameter typing_sticky_release_ms
+# (src/typing_sticky_key.c, copied from ZMK v0.3 behavior_sticky_key.c; ZMK binding: MIT).
+# release-after-ms is used only until the conic core is ready.
+
+description: "Conic sticky key (release time from the conic parameter typing_sticky_release_ms)"
+
+compatible: "conic,behavior-sticky-key"
+
+include: one_param.yaml
+
+properties:
+  bindings:
+    type: phandles
+    required: true
+  release-after-ms:
+    type: int
+    required: true
+  quick-release:
+    type: boolean
+  lazy:
+    type: boolean
+  ignore-modifiers:
+    type: boolean

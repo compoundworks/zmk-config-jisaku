@@ -34,6 +34,24 @@
             bindings = <&mo>, <&kp>;
             display-name = "Conic layer-tap";
         };
+        /* the same as ZMK's &sk / &sl (behaviors/sticky_key.dtsi) except the release time,
+         * which is the conic parameter typing_sticky_release_ms (default 1000 = this value) */
+        conic_sticky_key: conic_sticky_key {
+            compatible = "conic,behavior-sticky-key";
+            #binding-cells = <1>;
+            release-after-ms = <1000>;
+            bindings = <&kp>;
+            ignore-modifiers;
+            display-name = "Conic sticky key";
+        };
+        conic_sticky_layer: conic_sticky_layer {
+            compatible = "conic,behavior-sticky-key";
+            #binding-cells = <1>;
+            release-after-ms = <1000>;
+            bindings = <&mo>;
+            quick-release;
+            display-name = "Conic sticky layer";
+        };
         conic_macro: conic_macro {
             compatible = "conic,behavior-macro";
             #binding-cells = <1>;

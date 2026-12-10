@@ -16,6 +16,7 @@
  *   9  table 2 #8: PRESS &kp J, WAIT 300, RELEASE &kp J
  *  10  table 2 #8: TAP &kp K
  *  11  table 3 #0 (&mt): tap-preferred 400
+ *  12  parameter typing_sticky_release_ms: 1000 -> 300
  */
 
 #define DT_DRV_COMPAT conic_behavior_test_table
@@ -162,6 +163,13 @@ static void scenario(uint32_t n) {
     case 11:
         hold_tap(CONIC_HOLD_TAP_FLAVOR_TAP_PREFERRED, 400);
         break;
+    case 12: {
+        int st = conic_param_set(&conic_zmk_core, CONIC_PID_TYPING_STICKY_RELEASE_MS, 300);
+        if (st != CONIC_ST_OK) {
+            LOG_ERR("conic test: param set failed %d", st);
+        }
+        break;
+    }
     default:
         LOG_WRN("conic test: no scenario %d", n);
         break;

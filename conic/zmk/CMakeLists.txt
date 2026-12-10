@@ -59,6 +59,7 @@ if(CONFIG_CONIC)
       ${CONIC_ZMK_DIR}/src/typing_hold_tap.c
       ${CONIC_ZMK_DIR}/src/typing_combo.c
       ${CONIC_ZMK_DIR}/src/typing_tap_dance.c
+      ${CONIC_ZMK_DIR}/src/typing_sticky_key.c
       ${CONIC_ZMK_DIR}/src/typing_mod_morph.c
       ${CONIC_ZMK_DIR}/src/typing_macro.c
       ${CONIC_ZMK_DIR}/src/typing_common.c

@@ -1,0 +1,68 @@
+/*
+ * typing (a) sticky, zmk side: one-shot Shift and one-shot layer with the default release time (1000 ms). Same events and expected record as the other side.
+ * Run on Linux / GitHub Actions only (native_posix_64 does not build on macOS):
+ *   ZMK_EXTRA_MODULES=<zmk-config> ZMK_SRC_DIR=zmk/app zmk/app/run-test.sh conic/zmk/tests/typing-sticky-zmk
+ * 8 x 8 mock matrix, position = row * 8 + column (the same numbers as config/jisaku.keymap).
+ */
+#include <dt-bindings/zmk/keys.h>
+#include <behaviors.dtsi>
+#include <dt-bindings/zmk/kscan_mock.h>
+
+
+/ {
+    keymap {
+        compatible = "zmk,keymap";
+
+        layer_0 {
+            bindings = <
+                &sk LSHFT              &sl 1                  &none                  &none                  &none                  &none                  &kp N6                 &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &kp A                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+            >;
+        };
+
+        layer_1 {
+            bindings = <
+                &none                  &none                  &none                  &none                  &none                  &none                  &kp N7                 &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+                &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
+            >;
+        };
+
+    };
+};
+
+&kscan {
+    rows = <8>;
+    columns = <8>;
+    events = <
+        ZMK_MOCK_PRESS(7,7,1000)
+        ZMK_MOCK_RELEASE(7,7,300)
+        ZMK_MOCK_PRESS(0,0,30)
+        ZMK_MOCK_RELEASE(0,0,100)
+        ZMK_MOCK_PRESS(2,6,30)
+        ZMK_MOCK_RELEASE(2,6,300)
+        ZMK_MOCK_PRESS(0,0,30)
+        ZMK_MOCK_RELEASE(0,0,1200)
+        ZMK_MOCK_PRESS(2,6,30)
+        ZMK_MOCK_RELEASE(2,6,300)
+        ZMK_MOCK_PRESS(0,1,30)
+        ZMK_MOCK_RELEASE(0,1,100)
+        ZMK_MOCK_PRESS(0,6,30)
+        ZMK_MOCK_RELEASE(0,6,300)
+        ZMK_MOCK_PRESS(0,6,30)
+        ZMK_MOCK_RELEASE(0,6,500)
+        ZMK_MOCK_PRESS(7,7,500)
+        ZMK_MOCK_RELEASE(7,7,500)
+    >;
+};

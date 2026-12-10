@@ -14,7 +14,7 @@
  * The tables are read in place (conic_table_get points into the core).
  *
  * Table changes: conic_typing_table_changed() is called for every changed table entry
- * (see typing_common.c for how it is hooked) and lets each part drop or rebuild what it derived
+ * (from conic_zmk_hal_table_changed() in hal_device.c) and lets each part drop or rebuild what it derived
  * from the table. Every part copies what a press needs (bindings, times) when the press starts,
  * so a release always undoes exactly what was pressed, even if the table changed in between.
  */

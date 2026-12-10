@@ -144,11 +144,39 @@ write("typing-default-conic",
              "typing-default-conic", [{**base_c, 3: "&conic_macro 0", 4: "&conic_macro 1", 5: "&conic_macro 2"}, layer1],
              ev_a, conic_inc), CONF_CONIC, snap_a)
 
+# ------------------------------------------------------------------ (a) sticky key / layer: ZMK vs conic
+ev_s = []
+# position 22 is in no board-default combo (14, 15, 16, 20, 21 are), so A is not delayed on either side
+ev_s += tap(0, before=300) + tap(22, before=100)    # one-shot Shift -> Shift A
+ev_s += tap(0, before=300) + tap(22, before=1200)   # timed out (1000): Shift alone, then a
+ev_s += tap(1, before=300) + tap(6, before=100)     # one-shot layer 1 -> N7 (quick-release)
+ev_s += tap(6, before=300)                          # layer 1 is off again -> N6
+ev_s += END
+snap_s = ([line("pressed", LSHFT), line("pressed", A), line("released", A), line("released", LSHFT)]
+          + tp(LSHFT) + tp(A) + tp(N7) + tp(N6))
+for side, sk, sl in (("zmk", "&sk LSHFT", "&sl 1"), ("conic", "&conic_sticky_key LSHFT", "&conic_sticky_layer 1")):
+    write(f"typing-sticky-{side}",
+          keymap(f"typing (a) sticky, {side} side: one-shot Shift and one-shot layer with the default "
+                 "release time (1000 ms). Same events and expected record as the other side.",
+                 f"typing-sticky-{side}", [{0: sk, 1: sl, 6: "&kp N6", 22: "&kp A"}, {6: "&kp N7"}],
+                 ev_s, "" if side == "zmk" else conic_inc), None if side == "zmk" else CONF_CONIC, snap_s)
+
 # ------------------------------------------------------------------ (b) table changes take effect
 TEST_NODE = """    behaviors {
         conic_test: conic_test {
             compatible = "conic,behavior-test-table";
             #binding-cells = <1>;
+        };
+        /* table 3 #2 (the AIM / boost hold-tap's entry) with &kp on both sides. The devicetree
+         * values differ from the board default on purpose (balanced 400): the record shows the
+         * table's hold-preferred 200 (conic/zmk/gen/board_defaults_data.c) is what runs. */
+        ht2: ht2 {
+            compatible = "conic,behavior-hold-tap";
+            #binding-cells = <2>;
+            conic-hold-tap = <2>;
+            flavor = "balanced";
+            tapping-term-ms = <400>;
+            bindings = <&kp>, <&kp>;
         };
     };
 """
@@ -156,12 +184,17 @@ CONF_TEST = CONF_CONIC + "CONFIG_CONIC_TYPING_TEST=y\n"
 def tk(n): return 48 + n  # &conic_test n at position 48 + n
 lb = {0: "&conic_mod_tap LGUI LANG2", 2: "&conic_mod_tap LSHFT N2", 3: "&conic_macro 5", 4: "&conic_tap_dance 0",
       5: "&conic_mod_morph 0", 6: "&kp N6", 7: "&kp LSHFT", 8: "&kp Q", 9: "&kp W",
-      10: "&conic_macro 8", 20: "&kp D", 21: "&kp E"}
-for n in range(1, 12):
+      10: "&conic_macro 8", 11: "&conic_sticky_key LSHFT", 12: "&ht2 LSHFT N2",
+      20: "&kp D", 21: "&kp E"}
+for n in range(1, 13):
     lb[tk(n)] = f"&conic_test {n}"
 Q, W = 0x14, 0x1A
 
 ev_b = [("PRESS", 63, 1000), ("RELEASE", 63, 10)]
+# table 3 #2 board default = hold-preferred 200 / quick-tap 0
+ev_b += tap(12, hold=300)                   # 300 > 200 -> hold (DT 400 would be a tap)
+ev_b += [("PRESS", 12, 300), ("PRESS", 6, 50), ("RELEASE", 12, 50), ("RELEASE", 6, 50)]
+#   another key pressed -> hold at once (hold-preferred); balanced would wait and give a tap
 ev_b += tap(2, hold=300)                    # key 2 &mt: hold (200ms)
 ev_b += tap(tk(6))                          # table 4 #2 = 400
 ev_b += tap(2, hold=300)                    # now a tap
@@ -180,12 +213,20 @@ ev_b += tap(5, before=400)                  # C
 ev_b += [("PRESS", 7, 300), ("PRESS", 5, 30), ("RELEASE", 5, 30), ("RELEASE", 7, 30)]      # Shift -> D
 ev_b += tap(tk(5))                          # macros 5 -> 6 -> 7
 ev_b += tap(3)                              # E F G
+# sticky key: release time = parameter typing_sticky_release_ms (default 1000)
+ev_b += tap(11, before=500) + tap(20, before=500)   # 500 < 1000: Shift is still on for D
+ev_b += tap(tk(12), before=1500)                    # parameter -> 300
+ev_b += tap(11, before=300) + tap(20, before=500)   # 500 > 300: Shift is released first
 ev_b += END
-snap_b = (tp(LSHFT) + tp(N2) + tp(LGUI) + tp(LANG2) + tp(ESC)
+snap_b = (tp(LSHFT)
+          + [line("pressed", LSHFT), line("pressed", N6), line("released", LSHFT), line("released", N6)]
+          + tp(LSHFT) + tp(N2) + tp(LGUI) + tp(LANG2) + tp(ESC)
           + [line("pressed", D), line("pressed", E), line("released", D), line("released", E)]
           + tp(X) + tp(A) + tp(B) + tp(C)
           + [line("pressed", LSHFT), line("pressed", D), line("released", D), line("released", LSHFT)]
-          + tp(E) + tp(F) + tp(G))
+          + tp(E) + tp(F) + tp(G)
+          + [line("pressed", LSHFT), line("pressed", D), line("released", D), line("released", LSHFT)]
+          + tp(LSHFT) + tp(D))
 write("typing-table-change",
       keymap("typing (b): writing the tables at run time (&conic_test N = what the Conic app writes, "
              "see src/typing_test.c) changes hold-tap times, combos, tap-dance, mod-morph and macro CALL.",

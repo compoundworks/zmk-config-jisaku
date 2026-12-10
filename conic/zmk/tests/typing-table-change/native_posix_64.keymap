@@ -16,6 +16,17 @@
             compatible = "conic,behavior-test-table";
             #binding-cells = <1>;
         };
+        /* table 3 #2 (the AIM / boost hold-tap's entry) with &kp on both sides. The devicetree
+         * values differ from the board default on purpose (balanced 400): the record shows the
+         * table's hold-preferred 200 (conic/zmk/gen/board_defaults_data.c) is what runs. */
+        ht2: ht2 {
+            compatible = "conic,behavior-hold-tap";
+            #binding-cells = <2>;
+            conic-hold-tap = <2>;
+            flavor = "balanced";
+            tapping-term-ms = <400>;
+            bindings = <&kp>, <&kp>;
+        };
     };
 
     keymap {
@@ -24,13 +35,13 @@
         layer_0 {
             bindings = <
                 &conic_mod_tap LGUI LANG2 &none                  &conic_mod_tap LSHFT N2 &conic_macro 5         &conic_tap_dance 0     &conic_mod_morph 0     &kp N6                 &kp LSHFT
-                &kp Q                  &kp W                  &conic_macro 8         &none                  &none                  &none                  &none                  &none
+                &kp Q                  &kp W                  &conic_macro 8         &conic_sticky_key LSHFT &ht2 LSHFT N2          &none                  &none                  &none
                 &none                  &none                  &none                  &none                  &kp D                  &kp E                  &none                  &none
                 &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
                 &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
                 &none                  &none                  &none                  &none                  &none                  &none                  &none                  &none
                 &none                  &conic_test 1          &conic_test 2          &conic_test 3          &conic_test 4          &conic_test 5          &conic_test 6          &conic_test 7
-                &conic_test 8          &conic_test 9          &conic_test 10         &conic_test 11         &none                  &none                  &none                  &none
+                &conic_test 8          &conic_test 9          &conic_test 10         &conic_test 11         &conic_test 12         &none                  &none                  &none
             >;
         };
 
@@ -45,6 +56,12 @@
         ZMK_MOCK_RELEASE(7,7,1000)
         ZMK_MOCK_PRESS(7,7,10)
         ZMK_MOCK_RELEASE(7,7,300)
+        ZMK_MOCK_PRESS(1,4,300)
+        ZMK_MOCK_RELEASE(1,4,300)
+        ZMK_MOCK_PRESS(1,4,50)
+        ZMK_MOCK_PRESS(0,6,50)
+        ZMK_MOCK_RELEASE(1,4,50)
+        ZMK_MOCK_RELEASE(0,6,300)
         ZMK_MOCK_PRESS(0,2,300)
         ZMK_MOCK_RELEASE(0,2,300)
         ZMK_MOCK_PRESS(6,6,30)
@@ -91,6 +108,16 @@
         ZMK_MOCK_RELEASE(6,5,300)
         ZMK_MOCK_PRESS(0,3,30)
         ZMK_MOCK_RELEASE(0,3,500)
+        ZMK_MOCK_PRESS(1,3,30)
+        ZMK_MOCK_RELEASE(1,3,500)
+        ZMK_MOCK_PRESS(2,4,30)
+        ZMK_MOCK_RELEASE(2,4,1500)
+        ZMK_MOCK_PRESS(7,4,30)
+        ZMK_MOCK_RELEASE(7,4,300)
+        ZMK_MOCK_PRESS(1,3,30)
+        ZMK_MOCK_RELEASE(1,3,500)
+        ZMK_MOCK_PRESS(2,4,30)
+        ZMK_MOCK_RELEASE(2,4,500)
         ZMK_MOCK_PRESS(7,7,500)
         ZMK_MOCK_RELEASE(7,7,500)
     >;

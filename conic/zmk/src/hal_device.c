@@ -26,6 +26,9 @@
 #include <conic/conic_zmk.h>
 
 #include "conic_zmk_internal.h"
+#if IS_ENABLED(CONFIG_CONIC_TYPING)
+#include "typing_internal.h"
+#endif
 
 LOG_MODULE_DECLARE(conic, CONFIG_CONIC_LOG_LEVEL);
 
@@ -208,11 +211,16 @@ void conic_zmk_hal_param_changed(void *ctx, uint16_t id, int32_t value) {
 
 void conic_zmk_hal_table_changed(void *ctx, uint8_t table, uint16_t index) {
     ARG_UNUSED(ctx);
-    ARG_UNUSED(index);
     if (table == CONIC_TABLE_STICK_KEYS && conic_zmk_ready() && conic_zmk_on_sysq()) {
         /* a held direction key may now map to another binding: release what we pressed */
         conic_zmk_pointing_release_keys();
     }
+#if IS_ENABLED(CONFIG_CONIC_TYPING)
+    if (conic_zmk_ready() && conic_zmk_on_sysq()) {
+        /* combos and macros rebuild / stop what the change affects (src/typing_*.c) */
+        conic_typing_table_changed(table, index);
+    }
+#endif
 }
 
 /* nRF52840: FICR DEVICEID (64 bits). hwinfo_get_device_id() returns it big-endian. */

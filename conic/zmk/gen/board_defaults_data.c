@@ -23,10 +23,13 @@ static const uint8_t bd_4[] = { /* 表2 #1 m_square */
 static const uint8_t bd_5[] = { /* 表2 #2 m_dquote */
     0x0F, 0x00, 0x1E, 0x00, 0x03, 0x00, 0x00, 0x00, 0x34, 0x00, 0x07, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x34, 0x00, 0x07, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x50, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00
 };
-static const uint8_t bd_6[] = { /* 表9 #0 scroll_v (layer 0) */
+static const uint8_t bd_6[] = { /* 表3 #2 AIM / boost hold-tap */
+    0x00, 0xC8, 0x00, 0x00, 0x00, 0x00, 0x00
+};
+static const uint8_t bd_7[] = { /* 表9 #0 scroll_v (layer 0) */
     0x01, 0x00, 0xF6, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 };
-static const uint8_t bd_7[] = { /* 表9 #12 scroll_h (layer 0) */
+static const uint8_t bd_8[] = { /* 表9 #12 scroll_h (layer 0) */
     0x01, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xF6, 0xFF, 0x00, 0x00, 0x00, 0x00
 };
 const struct conic_bd_entry conic_bd_entries[] = {
@@ -36,10 +39,11 @@ const struct conic_bd_entry conic_bd_entries[] = {
     {2, 0, 38, bd_3},
     {2, 1, 38, bd_4},
     {2, 2, 38, bd_5},
-    {9, 0, 20, bd_6},
-    {9, 12, 20, bd_7},
+    {3, 2, 7, bd_6},
+    {9, 0, 20, bd_7},
+    {9, 12, 20, bd_8},
 };
-const size_t conic_bd_entry_count = 8;
+const size_t conic_bd_entry_count = 9;
 const struct conic_bd_patch conic_bd_patches[] = {
     {0, 10},
     {1, 10},
@@ -53,9 +57,9 @@ const struct conic_bd_patch conic_bd_patches[] = {
     {5, 6},
     {5, 17},
     {5, 28},
-    {6, 0},
-    {6, 10},
     {7, 0},
     {7, 10},
+    {8, 0},
+    {8, 10},
 };
 const size_t conic_bd_patch_count = 16;

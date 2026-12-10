@@ -134,10 +134,6 @@ menuconfig CONIC_TYPING
 
 if CONIC_TYPING
 
-config CONIC_TYPING_WRAP_TABLE_CHANGED
-	bool "Hook the core's table_changed by wrapping the HAL (see typing_common.c)"
-	default y
-
 config CONIC_TYPING_COMBO_MAX_PRESSED
 	int "Maximum number of combos held at the same time"
 	default 4
@@ -152,6 +148,10 @@ config CONIC_TYPING_HOLD_TAP_MAX_CAPTURED_EVENTS
 
 config CONIC_TYPING_TAP_DANCE_MAX_HELD
 	int "Maximum number of tap-dances running at the same time"
+	default 10
+
+config CONIC_TYPING_STICKY_KEY_MAX_HELD
+	int "Maximum number of conic sticky keys held at the same time"
 	default 10
 
 config CONIC_TYPING_MACRO_QUEUE

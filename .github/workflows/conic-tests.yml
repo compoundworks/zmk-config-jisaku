@@ -48,6 +48,7 @@ jobs:
           # conic/zmk/tests/typing-default-zmk and typing-default-conic press the same keys; the
           # HID records must be identical (independent of the expected snapshot both are checked against)
           diff -u build/tests/typing-default-zmk/keycode_events.log build/tests/typing-default-conic/keycode_events.log
+          diff -u build/tests/typing-sticky-zmk/keycode_events.log build/tests/typing-sticky-conic/keycode_events.log
       - name: Archive logs
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
