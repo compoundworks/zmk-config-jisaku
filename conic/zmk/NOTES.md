@@ -247,7 +247,8 @@ system workqueue の stack は 2048 → 3072 にした（右手の .conf）。
 | 設定 | その場で変わるか |
 |---|---|
 | `trackball_cpi` | 変わる。`sensor_attr_set(玉, SENSOR_CHAN_ALL, PMW3610_ATTR_CPI(=0), cpi)`。ドライバーの準備前は -EBUSY なので 250ms ごとに 20 回までやり直す。既定（800）が devicetree と同じなので、既定のままならセンサーに触らない |
-| `trackpad_tap_to_click` などトラックパッドのドライバーの設定 | 変わらない。IQS5xx のドライバーは devicetree の値を起動の時に1回書くだけで、その場で変える口が無い。組み立て直しが要る |
+| `trackpad_tap_to_click` | 変わる（2026-12-10 の続き）。conic が IQS5xx のレジスタを直接書く（`src/trackpad_iqs5xx.c`・下の「トラックパッドの設定をその場で変える」）。次に触った時に効く |
+| それ以外のトラックパッドのドライバーの設定（下の一覧） | 変わらない。組み立て直しが要る |
 
 ## 回す物（ローラー・ホイール）
 
@@ -269,7 +270,7 @@ system workqueue の stack は 2048 → 3072 にした（右手の .conf）。
 - 起動: 動的な settings handler「conic」を登録する。Zephyr は静的な handler（ZMK の behavior の番号・keymap）の commit の後に動的な handler の commit を呼ぶので、その時には behavior の番号が決まっている。commit の中で: 板の既定の表を作る → `conic_init()`（`storage_read` 無しで呼ぶ＝1件ずつ探さない）→ `settings_load_subtree_direct("conic", …)` で1回だけ全部を読み `conic_storage_put()` → `storage_read` を付ける → 「使える」の印。
 - `storage_read`（起動の後も呼ばれる）: `settings_load_subtree_direct("conic/t/1/3", …)` で鍵を指定して1件を読む。Zephyr の settings には鍵を指定して1件読む関数が無く、これが一番近い（`settings.c` の `settings_load_subtree_direct`: 名前が同じか、その下の物だけ callback に来る。下の物は key が空でないので捨てる）。NVS を頭から読むので遅い（数 ms〜）。
 
-### 32KiB に収まるか（見積もり）
+### 32KiB に収まるか（見積もり・2026-12-10 の時点。この後 128KiB に広げた＝下の「保存の場所を広げた」）
 
 storage の場所は 8 区画 × 4KiB = 32KiB。NVS は1区画を空けておくので、使えるのは約 28KiB。1件は「中身 + 名前 + 8B の目印2つ」くらい。
 
@@ -357,3 +358,118 @@ ZMK には並び順が変わった（Studio の並べ替え・足す・消す）
 - 表のコンボ・マクロは中身が入っている（`board_defaults`）が、まだ動かしていない。devicetree の ZMK のコンボ・マクロは残してある。両方を動かすと2回出るので、表の方を動かす時に devicetree の方を消す。
 - behavior を押す時は `conic_zmk_binding_to_zmk()` で ZMK の binding にする（local id → device の名前）。
 - 向きのキーの position は `ZMK_VIRTUAL_KEY_POSITION_BEHAVIOR_INPUT_PROCESSOR(装置, 向き)`、回す物は `ZMK_VIRTUAL_KEY_POSITION_SENSOR(番号)`。
+
+---
+
+# 第2段の前半の続き（2026-12-10）
+
+## 保存の場所を広げた（右手だけ・settings 128KiB）
+
+全部の表・パラメーター・割り当てを埋めると約 54KB になり、32KiB に収まらない見積もりだったので、右手だけ広げた。左手は変えない。
+
+| 場所 | 前（ZMK の既定） | 今（右手） |
+|---|---|---|
+| softdevice | 0x00000〜0x26000 | 変えない |
+| code_partition | 0x27000 から 0xc5000（788KiB） | 0x27000 から 0xad000（692KiB） |
+| storage | 0xec000 から 0x8000（32KiB・4KiB × 8） | **0xd4000 から 0x20000（128KiB・4KiB × 32）** |
+| adafruit_boot（UF2 のブートローダー） | 0xf4000〜0x100000 | 変えない |
+
+- 区切り: `boards/shields/jisaku/conic_flash_right.dtsi`（`jisaku_right.overlay` が include）。NVS の区画の数: `CONFIG_SETTINGS_NVS_SECTOR_COUNT=32`（右手の .conf。既定の 8 のままだと広げた場所の先頭 32KiB しか使わない＝`settings_nvs.c` は区画の数だけ使う）。
+- 右手用の settings_reset: shield `conic_flash_right`（区切りと区画の数だけを足す shield。`boards/shields/conic_flash_right/`）を `settings_reset` と組み合わせる。`~/conic-fw/build.sh reset_right`、`build.yaml` の `settings_reset_right`。ZMK の消し方（`reset_settings_nvs.c`）は storage の区切りを丸ごと消すので、新しい区切りの 128KiB（古い 32KiB も含む）を全部消す。
+- 確かめた事（組み立ての結果）: `build/right/zephyr/zephyr.dts` と `build/reset_right/zephyr/zephyr.dts` の区切りが上の表のとおり。生成された devicetree の storage は番地 0xd4000・大きさ 131072。map の FLASH は ORIGIN 0x27000・LENGTH 0xad000。UF2 の始まりは 0x27000（前と同じ）。コードの終わりは 0x27000 + 0x4b73c = 0x7273c で、storage の始まり 0xd4000 まで約 390KB 余る。
+
+### 古い区切りの保存が残ったまま新しい区切りで起動したら（Zephyr の `subsys/fs/nvs/nvs.c` の `nvs_startup` を読んだ）
+
+- NVS の中身は区画（4KiB）ごとに閉じていて、番地は「区画の番号＋区画の中の位置」で持つ。区画の大きさは前も今も 4KiB なので、古い 8 区画（0xec000〜0xf4000）は新しい区切りの区画 24〜31 として、そのまま読める形で残る。新しい区画 0〜23（0xd4000〜0xec000）は前はコードの場所の後ろで、今までのファーム（最大でも約 0x80000 まで）は書いていないので、消えた（0xFF の）ままの見込み（工場出荷の時の中身は確かめていない）。
+- `nvs_startup` は区画 0 から順に「閉じた区画の次が開いた区画」になる所を探し、そこを書く場所にする。
+  - **場合 A（多い）**: 古い NVS の書いていた区画が古い区画 1〜7 だった時。区画 24〜31 の中でその所が見つかり、古い保存（ペアリング・割り当て・behavior の番号・conic の値）は**そのまま正しく読める**。空の区画 0〜23 は「空いている場所」として後から使われる。
+  - **場合 B（約 1/8）**: 古い NVS の書いていた区画が古い区画 0（新しい 24）だった時。区画 31 の次の区画 0（空）が書く場所と判断され、本当は一番新しい区画 24 が「一番古い」と扱われる。同じ名前の値が区画 25〜31 にも古い版で残っていると、**古い方の値が読まれる**（ペアリングの鍵や割り当てが前の値に戻る）。後で GC が区画 24 を片付ける時に、古い値の方が残る事もある。
+- **右手に左手用の `settings_reset` を使うと**、消えるのは古い場所（新しい区画 24〜31）だけで、区画 0〜23 の保存が残った半端な状態になる。右手には必ず `settings_reset_right` を使う。
+- 結論: 場合 B で古い値に戻る事があるので、区切りを変えた最初の1回は消してから入れる。右手のペアリングを消すと左手の側の右手の鍵が合わなくなるので、左右とも消す。
+
+### 実機での入れ方と確かめ方
+
+1. 左手に `settings_reset_left` → 左手に `jisaku_left`。
+2. 右手に `settings_reset_right` → 右手に `jisaku_right`。
+3. 左右がつながる（右手と左手のペアリングを作り直す）。Mac と BT でペアリングし直す。
+4. ZMK Studio と Conic のアプリで割り当て・パラメーターを変えて保存し、電源を入れ直して残る事を見る。
+5. （試してよければ）消さずに入れた時の様子: 別の XIAO で、古いファームのまま割り当てを変えて保存 → 消さずに新しい右手のファームを入れ、割り当てとペアリングが残るか（場合 A）を見る。
+
+### 広げた後の見積もり
+
+- 使える量: 32 区画 × 4KiB = 128KiB。NVS は GC のために1区画を空けておくので 124KiB。各区画の最後の目印などで少し減る。
+- 全部を埋めた時の約 54KB（conic の表 約 17KB・パラメーター 約 4KB・ZMK の割り当て 約 30KB・behavior の番号 約 2KB・ペアリング 約 1KB）は、使える量の約 44%。GC の時に動かせる余りは約 70KB（区画にして約 17 区画）あり、全部を埋めた状態で書き換えを続けても保存は止まらない見込み。
+- 32KiB の時に比べて、1つの値を同じ回数書き換えた時の区画ごとの消去の回数はおよそ 1/4 になる。
+- 遅くなる所: 起動の時の読み込みと、起動の後に1件ずつ読む `storage_read`（`settings_load_subtree_direct`）は NVS を頭から全部たどる。中身の量に比例するので、全部埋めると数 ms〜十数 ms と見込む（測っていない）。
+
+## トラックパッドの設定をその場で変える（`src/trackpad_iqs5xx.c`）
+
+ドライバー（`zmk-driver-azoteq-iqs5xx/drivers/input/iqs5xx.c`）は書き換えていない。読んで分かった事:
+
+- 起動の時に1回だけ書く: `SINGLE_FINGER_GESTURES_CONF`（0x06B7）= 1本指タップ・押したまま、`MULTI_FINGER_GESTURES_CONF`（0x06B8）= 2本指タップ・スクロール、`HOLD_TIME`（0x06BD）、`XY_CONFIG_0`（0x0669）= 反転・縦横の入れ替え、`BOTTOM_BETA`（0x0637）、`STATIONARY_THRESH`（0x0672）、`FILTER_SETTINGS`（0x0632）。
+- event mode: 話せるのは IQS5xx が RDY を上げている間（通信の窓）。ドライバーの GPIO の割り込みは work を **system workqueue** に入れ、その work がレジスタを読んで最後に 0xEEEE を書いて窓を閉じる。
+- 自然なスクロールの向き（`natural-scroll-x/y`）と 2本指スクロールの量（32 で割る）はドライバーの中の計算で、レジスタではない。
+
+安全に書けると判断した理由:
+
+1. **同じスレッド**: conic の `param_changed` も system workqueue で動くので、ドライバーの work と同時には動かない。nRF の TWI のドライバーも1回ずつの転送を順に通す。
+2. **窓の中で書く**: conic も同じ RDY の足に GPIO の callback を足す。Zephyr は callback を列の先頭に足す（`gpio_utils.h` の `gpio_manage_callback` が `sys_slist_prepend`）ので、conic の callback が先に呼ばれ、conic の work がドライバーの work より先に system workqueue に入る。conic の work は RDY が上がっている事を確かめてから書き、その後でドライバーの work がいつもどおり読んで窓を閉じる。RDY が下がっていたら書かずに次の窓を待つ。callback を足すのは最初に変える時だけ（ドライバーの初期化よりずっと後）。
+3. **既定では触らない**: devicetree と同じ値（既定）の間は何も書かず、callback も足さない。変えた値は次に触った時に書く。
+4. **devicetree が上限**: devicetree で切ってある動き（例: 2本指タップ）を conic が入れる事はしない。
+
+`trackpad_tap_to_click` = 0 で、1本指タップ（左クリック）と2本指タップ（右クリック）を両方切る。押したまま（ドラッグ）とスクロールは devicetree のまま残す。
+
+確かめていない事（実機で）:
+- 動いている途中にジェスチャーのレジスタを書き換えて、IQS5xx がその場で従うか（ドライバーは `SETUP_COMPLETE` の前に書いている）。
+- IQS5xx が自分でリセットした時（ドライバーは `SHOW_RESET` を見て ACK するだけで設定を書き直さない）、ドライバーの設定も conic の設定も消える。これは今のドライバーにもある問題。
+
+### 組み立て直しが要るトラックパッドの設定（アプリの画面で「組み立て直しが要る」と見せる物）
+
+今の conic のパラメーターにあるトラックパッドの設定のうち、ドライバーのレジスタに関わるのは `trackpad_tap_to_click` だけで、上のとおりその場で変わる。ほかのパラメーター（向き・倍率・加速・スクロールの量と向き・慣性・オートマウスレイヤーなど）は conic の計算でするので、どれもその場で変わる。
+
+パラメーターに**無い**ドライバーの設定（devicetree）は、変えるには組み立て直しが要る:
+
+| devicetree の設定 | 中身 | レジスタで変えられるか |
+|---|---|---|
+| `press-and-hold`・`press-and-hold-time` | 押したままでドラッグ・その時間 | 変えられる（0x06B7・0x06BD）。パラメーターを足せば同じやり方で作れる |
+| `scroll` | 2本指スクロールの入／切 | 変えられる（0x06B8）。同上 |
+| `two-finger-tap` だけを別に切る | 2本指タップ | 変えられる（0x06B8）。今は `trackpad_tap_to_click` と一緒に切る |
+| `flip-x`・`flip-y`・`switch-xy` | 向き | 変えられる（0x0669）が、conic の `trackpad_invert_*`・`trackpad_swap_xy` で同じ事ができるので要らない |
+| `bottom-beta`・`stationary-threshold` | 感度・止まっているとみなす量 | 変えられる（0x0637・0x0672）。同上の作りで足せる |
+| `natural-scroll-x`・`natural-scroll-y` | スクロールの向き（ドライバーの計算） | 変えられない。conic の `trackpad_scroll_invert_v/h` で同じ事をする |
+| 2本指スクロールの量（ドライバーの中の 32） | 何カウントで1目盛り | 変えられない。conic の `trackpad_scroll_counts`・`trackpad_two_finger_scroll` で足す方向にだけ合わせられる |
+
+## GitHub Actions の結果（2026-12-10・`gh run list --branch conic-runtime`）
+
+- `Build ZMK firmware`（run 48487265434）: 通った。
+- `Conic ZMK tests`（run 48487264929）: 落ちた。組み立てと `&kp B` の押す・離すは前と同じに出たが、「conic: core ready」が出なかった。
+  - 原因（ソースで確かめた）: Zephyr の `settings_subsys_init()` は最初の1回に動的な handler の一覧を空にする（`settings.c` の `settings_init`: `sys_slist_init(&settings_handlers)`）。ZMK は `main()` の中でこれを呼び、conic の SYS_INIT はその前に動くので、登録した「conic」が消えていた。**実機の右手でも計算部分が一度も起動しない作りだった**（`settings_subsys_init` を main より前に呼ぶ物は ZMK の中に無い）。
+  - 直し: `core_glue.c` の SYS_INIT で先に `settings_subsys_init()` を呼んでから登録する（2回目以降は何もしない関数）。手元の組み立ては通る。Actions ではまだ動かしていない（push が要る）。
+
+## Actions の成果物（UF2）とアプリに入れる物
+
+`Build ZMK firmware` は全部の UF2 を1つの zip（成果物の名前 `firmware`）にまとめる。中の UF2 の名前は `build.yaml` の `artifact-name`（無ければ `<shield>-<board>-zmk`）。2026-12-10 から全部に名前を付けた:
+
+| zip の中の UF2 | 入れる先 | アプリに入れるか |
+|---|---|---|
+| `jisaku_right.uf2` | 右手（ZMK Studio・Conic Link あり） | 入れる |
+| `jisaku_left.uf2` | 左手 | 入れる |
+| `settings_reset_left.uf2` | 左手の保存を消す（ZMK の既定の区切り） | 入れる |
+| `settings_reset_right.uf2` | 右手の保存を消す（128KiB の区切り） | 入れる |
+| `jisaku_right_usb_logging.uf2`・`jisaku_left_usb_logging.uf2` | 記録用（USB にログを出す） | 入れない |
+
+- 取り出し方: `gh run download <run id> -n firmware`（または Actions の画面の Artifacts から `firmware.zip`）で、上の名前の4つを取る。前の名前（`jisaku_right-seeeduino_xiao_ble-zmk.uf2`・`settings_reset-seeeduino_xiao_ble-zmk.uf2` など）は 2026-12-10 の push より前の成果物だけ。
+- **右手と左手の reset を取り違えない**: 右手に `settings_reset_left` を入れると古い場所だけが消えて半端になる（上の「古い区切りの保存が残ったまま」）。逆に左手に `settings_reset_right` を入れると、左手のコードの場所の後ろ（0xd4000〜）まで消すが、左手のファームは次に入れ直すので害は無い見込み（左手の保存の場所 0xec000〜 も消える）。
+
+## 組み立ての結果（2026-12-10 の続き・全部 `-p`）
+
+| 名前 | 結果 | UF2 | FLASH / RAM | storage |
+|---|---|---|---|---|
+| right | 通った | 619,520 | 309,552 B / 114,066 B（FLASH の枠 692KiB） | 0xd4000・128KiB・32 区画 |
+| left | 通った | 360,448 | 176 KB / 35,252 B | ZMK の既定（0xec000・32KiB・8 区画） |
+| reset | 通った | 99,328 | 49,512 / 11,640 | ZMK の既定（左手用） |
+| reset_right | 通った | 99,328 | 49,512 / 11,640 | 0xd4000・128KiB（右手用） |
+| right_log | 通った | 712,192 | 355,968 / 102,628 | 0xd4000・128KiB・32 区画 |
+| left_log | 通った | 449,536 | 224,620 / 48,484 | ZMK の既定 |
+
+conic のファイルからの警告は 0。listener の順番の検査は right・right_log とも通った。

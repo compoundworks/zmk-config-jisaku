@@ -1,0 +1,3 @@
+# conic: 右手用の flash の区切り（storage 128KiB）だけを足す shield。settings_reset と組み合わせて reset_right を作る
+config SHIELD_CONIC_FLASH_RIGHT
+    def_bool $(shields_list_contains,conic_flash_right)

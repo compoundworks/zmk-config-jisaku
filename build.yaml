@@ -1,13 +1,23 @@
 ---
+# 成果物（Actions の firmware.zip の中の UF2 の名前）は artifact-name で決める。
+# Conic のアプリに入れるのは jisaku_right・jisaku_left・settings_reset_left・settings_reset_right の4つ（conic/zmk/NOTES.md）
 include:
   # right = central (USB / ZMK Studio)
   - board: seeeduino_xiao_ble
     shield: jisaku_right
     snippet: studio-rpc-usb-uart
+    artifact-name: jisaku_right
   - board: seeeduino_xiao_ble
     shield: jisaku_left
+    artifact-name: jisaku_left
+  # 左手用の settings_reset（左手の flash の区切りは ZMK の既定のまま）
   - board: seeeduino_xiao_ble
     shield: settings_reset
+    artifact-name: settings_reset_left
+  # 右手用の settings_reset（2026-12-10: 右手は storage を 128KiB に広げた。同じ区切りで全部消す。右手に左手用の reset を使わない）
+  - board: seeeduino_xiao_ble
+    shield: settings_reset conic_flash_right
+    artifact-name: settings_reset_right
   # 試し用（2026-11-29）: 左手の動きの記録を USB で Mac に送る。左手が右手とつながらない原因を調べるため
   - board: seeeduino_xiao_ble
     shield: jisaku_left

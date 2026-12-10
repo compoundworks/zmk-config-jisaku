@@ -1,0 +1,28 @@
+/*
+ * conic（2026-12-10）: 右手だけ settings（storage）の場所を 32KiB → 128KiB に広げる。
+ * conic の表・パラメーターと ZMK の割り当て・ペアリングを全部埋めると約 54KB になり、32KiB に収まらないため
+ * （conic/zmk/NOTES.md「保存の場所を広げた」）。
+ *
+ *   0x00000 - 0x26000  softdevice                    （変えない）
+ *   0x27000 - 0xd4000  code_partition 692KiB          （前は 0xec000 まで 788KiB。今のコードは約 310KB）
+ *   0xd4000 - 0xf4000  storage 128KiB（4KiB × 32）     （前は 0xec000 から 32KiB）
+ *   0xf4000 - 0x100000 adafruit_boot（UF2 のブートローダー・変えない）
+ *
+ * 右手のファームと、右手用の settings_reset（reset_right）の両方がこの区切りを使う。左手は変えない。
+ */
+&flash0 {
+    partitions {
+        /delete-node/ partition@27000;
+        /delete-node/ partition@ec000;
+
+        code_partition: partition@27000 {
+            label = "code_partition";
+            reg = <0x00027000 0x000ad000>;
+        };
+
+        storage_partition: partition@d4000 {
+            label = "storage";
+            reg = <0x000d4000 0x00020000>;
+        };
+    };
+};

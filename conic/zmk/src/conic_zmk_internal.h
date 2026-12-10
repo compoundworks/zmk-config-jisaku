@@ -68,6 +68,9 @@ void conic_zmk_pointing_emit(uint8_t dev, const conic_pointing_out *out);
 void conic_zmk_pointing_release_keys(void);
 void conic_zmk_pointing_apply_cpi(int32_t cpi);
 
+/* ---- trackpad (trackpad_iqs5xx.c): one / two finger taps on or off (pending until the next touch) */
+void conic_zmk_trackpad_set_tap(bool on);
+
 /* ---- encoders (behavior_encoder.c) ---- */
 void conic_zmk_encoder_handle(uint8_t encoder, int8_t steps, uint32_t t);
 

@@ -1,0 +1,2 @@
+/* conic: 右手の flash の区切り（jisaku_right と同じ）。使い方: shield "settings_reset conic_flash_right" = reset_right */
+#include "../jisaku/conic_flash_right.dtsi"

@@ -417,6 +417,7 @@ static void conic_zmk_start(void) {
             load_rejected, (unsigned)sizeof(conic_zmk_core));
 
     conic_zmk_pointing_apply_cpi(conic_param(&conic_zmk_core, CONIC_PID_TRACKBALL_CPI));
+    conic_zmk_trackpad_set_tap(conic_param(&conic_zmk_core, CONIC_PID_TRACKPAD_TAP_TO_CLICK) != 0);
     k_timer_start(&second_timer, K_SECONDS(1), K_SECONDS(1));
     conic_zmk_kick();
 }
@@ -447,7 +448,16 @@ static struct settings_handler conic_settings_handler = {
 };
 
 static int conic_core_sys_init(void) {
-    int err = settings_register(&conic_settings_handler);
+    /* settings_subsys_init() empties the list of dynamic handlers the first time it runs
+     * (settings.c settings_init: sys_slist_init(&settings_handlers)). ZMK's main() calls it after
+     * every SYS_INIT, so a handler registered before that would be dropped and the core would never
+     * start. Initialise first (it only runs once), then register. Found by tests/core-boot. */
+    int err = settings_subsys_init();
+    if (err) {
+        LOG_ERR("conic: settings_subsys_init failed (%d)", err);
+        return err;
+    }
+    err = settings_register(&conic_settings_handler);
     if (err) {
         LOG_ERR("conic: settings_register failed (%d)", err);
     }

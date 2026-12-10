@@ -198,8 +198,8 @@ void conic_zmk_hal_param_changed(void *ctx, uint16_t id, int32_t value) {
         }
         break;
     case CONIC_PID_TRACKPAD_TAP_TO_CLICK:
-        /* The IQS5xx driver sets taps once at init from devicetree (one-finger-tap etc.) and
-         * has no runtime API. Changing it needs a rebuild (NOTES.md). */
+        /* written to the IQS5xx at its next communication window (trackpad_iqs5xx.c) */
+        conic_zmk_trackpad_set_tap(value != 0);
         break;
     default:
         break;

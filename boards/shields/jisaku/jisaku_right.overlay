@@ -6,6 +6,7 @@
 #include <input/processors.dtsi>
 #include "jisaku.dtsi"
 #include "conic_stick.h"
+#include "conic_flash_right.dtsi"
 
 &default_transform {
     col-offset = <7>;
